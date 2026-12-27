@@ -4,6 +4,11 @@
 #include "lwip/ip_addr.h"
 #include "lwip/pbuf.h"
 
+struct netif;
+void proninx_dns6_server(struct netif *, u8_t, const ip_addr_t *);
+struct netif *proninx_ip6_route(const ip6_addr_t *, const ip6_addr_t *);
+const ip6_addr_t *proninx_ip6_gateway(struct netif *, const ip6_addr_t *);
+int proninx_ip6_static(struct netif *);
 struct tcp_hdr;
 struct tcp_pcb;
 

@@ -30,6 +30,10 @@ struct ifnet {
   uint64_t if_opackets, if_obytes, if_oerrors;
 };
 
+struct fnu_ifconfig6;
+struct fnu_netentry;
+int net_stack_config6(struct ifnet *, const struct fnu_ifconfig6 *);
+int net_stack_table(struct fnu_netentry *, int);
 struct fnu_ifinfo;
 struct fnu_ifconfig;
 

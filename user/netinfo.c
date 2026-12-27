@@ -36,7 +36,7 @@ static void show6(const uint8_t *a) {
     printf("\tinet6 %s/64\n", text);
 }
 
-static void show(const struct fnu_ifinfo *e) {
+static void show(const struct fnu_ifinfo *e, const struct fnu_netentry *table, int count) {
   printf("%s: index %u mtu %u link %s", e->name, e->index, e->mtu,
          link_name(e->link));
   if (e->baudrate != 0)
@@ -51,7 +51,24 @@ static void show(const struct fnu_ifinfo *e) {
          (e->flags & FNU_IFF_DEFAULT) ? " default" : "");
   if (!zero6(e->linklocal6))
     show6(e->linklocal6);
-  if (!zero6(e->address6))
+  int manual = 0;
+  for (int i = 0; i < count; i++) {
+    const struct fnu_netentry *row = &table[i];
+    if (row->kind != FNU_NET_STATIC6 || strcmp(row->interface, e->name))
+      continue;
+    char text[INET6_ADDRSTRLEN];
+    manual = 1;
+    if (inet_ntop(AF_INET6, row->local.address, text, sizeof(text)))
+      printf("\tinet6 %s/%u %s", text, row->prefix, row->state);
+    if (!zero6(row->remote.address) &&
+        inet_ntop(AF_INET6, row->remote.address, text, sizeof(text))) {
+      printf(" via %s", text);
+      if (row->remote.scope_id)
+        printf("%%%u", row->remote.scope_id);
+    }
+    printf("\n");
+  }
+  if (!manual && !zero6(e->address6))
     show6(e->address6);
   printf("\tin %lu packets %lu bytes %lu dropped, out %lu packets %lu bytes "
          "%lu errors\n",
@@ -62,7 +79,8 @@ static void show(const struct fnu_ifinfo *e) {
 
 int main(int argc, char **argv) {
   struct fnu_ifinfo *ifs;
-  char dns[128];
+  struct fnu_netentry *table = 0;
+  char dns[256];
   uint64_t len = sizeof(dns);
   int n, i, shown = 0;
 
@@ -74,9 +92,10 @@ int main(int argc, char **argv) {
     dprintf(2, "netinfo: the interfaces cannot be read\n");
     exit(1);
   }
+  int count = fnu_netentries(&table);
   for (i = 0; i < n; i++)
     if (argc == 1 || strcmp(argv[1], ifs[i].name) == 0) {
-      show(&ifs[i]);
+      show(&ifs[i], table, count);
       shown++;
     }
   if (argc == 2 && shown == 0) {
@@ -88,6 +107,11 @@ int main(int argc, char **argv) {
   if (argc == 1 && fnu_sysctl("net.inet.dns.servers", dns, &len, 0, 0) == 0 &&
       dns[0] != 0)
     printf("dns %s\n", dns);
+  len = sizeof(dns);
+  if (argc == 1 && fnu_sysctl("net.inet6.dns.servers", dns, &len, 0, 0) == 0 &&
+      dns[0] != 0)
+    printf("dns6 %s\n", dns);
+  fnu_table_free(table);
   fnu_table_free(ifs);
   exit(0);
 }

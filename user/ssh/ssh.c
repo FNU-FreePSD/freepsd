@@ -14,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <fnu/sys.h>
+#include <fnu/net.h>
 #include "ssh.h"
 #include <err.h>
 #include <util.h>
@@ -25,7 +26,7 @@ static struct termios saved_term;
 static int term_raw;
 static char known_hosts[256];
 static char hostname[128];
-static int port = 22;
+static int port = 22, subsystem;
 
 static void term_restore(void) {
   if (term_raw)
@@ -127,17 +128,24 @@ static int verify_hostkey(struct ssh *s, const unsigned char pub[32]) {
             name, fp, known_hosts);
     return -1;
   }
-  if (!isatty(0)) {
+  int tty = open("/dev/tty", O_RDWR);
+  if (tty < 0 && !isatty(0)) {
     dprintf(2, "ssh: host key for %s (%s) is not known and there is no "
                "terminal to ask on\n", name, fp);
     return -1;
   }
   term_restore();
-  printf("The authenticity of host '%s' can't be established.\n"
+  dprintf(tty >= 0 ? tty : 2, "The authenticity of host '%s' can't be established.\n"
          "ED25519 key fingerprint is %s.\n"
          "Are you sure you want to continue connecting (yes/no)? ",
          name, fp);
-  if (fgets(answer, sizeof(answer), stdin) == 0)
+  if (tty >= 0) {
+    ssize_t length = read(tty, answer, sizeof(answer) - 1);
+    close(tty);
+    if (length <= 0)
+      return -1;
+    answer[length] = 0;
+  } else if (!fgets(answer, sizeof(answer), stdin))
     return -1;
   if (strncmp(answer, "yes", 3) != 0)
     return -1;
@@ -258,7 +266,7 @@ static int userauth(struct ssh *s, const char *user, const char *keyfile) {
         break;
       goto fail;
     }
-    printf("Permission denied, please try again.\n");
+    dprintf(2, "Permission denied, please try again.\n");
   }
 fail:
   sb_free(&p);
@@ -464,7 +472,7 @@ static int session(struct ssh *s, const char *command, int want_tty) {
     struct sbuf body;
     sb_init(&body);
     sb_put_cstring(&body, command);
-    if (chan_request(s, "exec", &body, 1) < 0)
+    if (chan_request(s, subsystem ? "subsystem" : "exec", &body, 1) < 0)
       die("cannot send the command");
     sb_free(&body);
   } else if (chan_request(s, "shell", 0, 1) < 0)
@@ -545,14 +553,14 @@ static int session(struct ssh *s, const char *command, int want_tty) {
 }
 
 static void usage(void) {
-  dprintf(2, "usage: ssh [-p port] [-i keyfile] [-l user] [-t] [-T] [user@]host [command ...]\n");
+  dprintf(2, "usage: ssh [-6] [-s] [-p port] [-i keyfile] [-l user] [-t] [-T] [user@]host [command ...]\n");
   exit(255);
 }
 
 int main(int argc, char **argv) {
   struct ssh s;
-  struct sockaddr_in to;
-  struct in_addr addr;
+  union fnu_sockaddr to;
+  int family = AF_INET;
   char command[1024], keyfile[256], user[64], *at;
   const char *login = getenv("USER");
   int i, fd, want_tty = -1, r;
@@ -560,7 +568,11 @@ int main(int argc, char **argv) {
   keyfile[0] = 0;
   user[0] = 0;
   for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1] != 0; i++) {
-    if (strcmp(argv[i], "-p") == 0 && i + 1 < argc)
+    if (strcmp(argv[i], "-s") == 0)
+      subsystem = 1;
+    else if (strcmp(argv[i], "-6") == 0)
+      family = AF_INET6;
+    else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc)
       port = atoi(argv[++i]);
     else if (strcmp(argv[i], "-i") == 0 && i + 1 < argc)
       strlcpy(keyfile, argv[++i], sizeof(keyfile));
@@ -591,6 +603,11 @@ int main(int argc, char **argv) {
       strlcpy(command + strlen(command), " ", (int)(sizeof(command) - strlen(command)));
     strlcpy(command + strlen(command), argv[i], (int)(sizeof(command) - strlen(command)));
   }
+  if (subsystem) {
+    if (!command[0])
+      usage();
+    want_tty = 0;
+  }
   if (want_tty < 0)
     want_tty = command[0] == 0 && isatty(0);
   if (want_tty && ioctl(0, TIOCGETA, (uint64_t)&saved_term) < 0)
@@ -601,14 +618,12 @@ int main(int argc, char **argv) {
     ssh_user_path(keyfile, sizeof(keyfile), "id_ed25519");
   ssh_user_path(known_hosts, sizeof(known_hosts), "known_hosts");
 
-  if ((r = fnu_resolve(hostname, (uint8 *)&addr.s_addr, 5000)) < 0)
+  if (strchr(hostname, ':'))
+    family = AF_INET6;
+  if ((r = fnu_sockaddr_init(&to, family, hostname, port, 5000)) < 0)
     errx(1, "%s: %s", hostname, fnu_errstr(r));
-  memset(&to, 0, sizeof(to));
-  to.sin_len = sizeof(to);
-  to.sin_family = AF_INET;
-  to.sin_port = htons(port);
-  to.sin_addr.s_addr = addr.s_addr;
-  if ((fd = socket(AF_INET, SOCK_STREAM, 0)) < 0 || connect(fd, (struct sockaddr *)&to, sizeof(to)) < 0) {
+  if ((fd = socket(family, SOCK_STREAM, 0)) < 0 ||
+      connect(fd, &to.sa, to.sa.sa_len) < 0) {
     warn("connect to host %s port %d", hostname, port);
     exit(255);
   }

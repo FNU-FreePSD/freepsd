@@ -47,8 +47,9 @@ Do not define `LWIP_DEBUG` at all; lwIP tests it with `#ifdef`.
 so `read`, `write`, `close`, `dup`, `fcntl` and `select` work on it. Numbers
 and structures are in `doc/ABI.md`.
 
-Raw ICMP sockets (`FNU_SOCKET_RAW`, `FNU_PROTO_ICMP`) deliver datagrams with
-the IP header. Only root can open one. `ping` is setuid root and drops
+Raw ICMP and ICMPv6 sockets (`SOCK_RAW` with `IPPROTO_ICMP` or
+`IPPROTO_ICMPV6`) deliver datagrams with the IP header. lwIP computes the
+outgoing ICMPv6 checksum after selecting the source address. Only root can open one. `ping` is setuid root and drops
 privileges after opening it.
 
 ## IPv6
@@ -66,27 +67,76 @@ does not also take IPv4. A link-local address needs a scope, which is the
 interface index, in `sin6_scope_id`. `inet_pton` and `inet_ntop` handle both
 families. `::1` is the loopback address, on lwIP's own loopback interface.
 
-There is no static IPv6 configuration and no DHCPv6 client. DNS sends only A
-queries, so a name cannot resolve to an IPv6 address. `ping` is IPv4 only.
+The stateless DHCPv6 client requests DNS information when a router
+advertises other configuration. Router advertisements can also supply
+recursive DNS servers directly (RDNSS). Address assignment uses SLAAC.
+Stateful DHCPv6 leases are unsupported.
+
+Root can set one static unicast address per interface at runtime. The
+prefix length may be 0 through 128. The gateway must be link-local or
+within the configured prefix. The interface supplies the scope for a
+link-local gateway or DNS server. Omit the gateway for an on-link network
+or use `-` to specify DNS without a gateway.
+
+```sh
+netconfig em0 inet6 2001:db8:1::20/64 fe80::1 2001:db8:1::53
+netinfo em0
+netconfig em0 inet6 auto
+```
+
+Static mode retains the link-local address and disables router advertisement
+processing on that interface. `netinfo` reports `tentative` while duplicate
+address detection runs, then `static` or `duplicate`. Switching back to
+`auto` restarts router solicitation. Allow time for SLAAC and duplicate
+address detection before using the new address. IPv4 configuration is independent.
+
+Use `-6` for names with `resolve`, `ping`, `netecho` and the SSH client.
+The last three also recognize IPv6 literals without a flag. For a link-local
+peer append `%` and the interface index printed by `netinfo`. For example,
+on interface 1 a peer might be reachable with `ping -c 3 fe80::2%1`.
+
+To check TCP on one machine, run `netecho -6 7000` in one shell and
+`netecho -6 7000 localhost hello` in another. Add `-u` on both sides for UDP.
 
 ## Names
 
-DNS servers come from the DHCP lease or `netconfig` and show up in
-`net.inet.dns.servers`. `fnu_resolve()` in libfnu accepts a dotted address,
-then tries `/etc/hosts`, then asks the servers for an A record over UDP.
+IPv4 DNS servers come from DHCP or `netconfig` and appear in
+`net.inet.dns.servers`. IPv6 servers appear in `net.inet6.dns.servers`.
+`netinfo` prints both lists when present.
+
+In libfnu, `fnu_resolve()` and `fnu_resolve6()` try numeric addresses,
+then matching entries in `/etc/hosts`, then A or AAAA queries respectively.
+Both can query servers over IPv4 or IPv6 UDP. `fnu_resolve6()` writes
+16 address bytes and a numeric scope ID (zero for unscoped addresses).
+Programs using BSD sockets can use `fnu_sockaddr_init()` in `<fnu/net.h>`.
 
 ## Tools
 
 | command | what it does |
 | :--- | :--- |
 | `netinfo` | interfaces, addresses, gateway, DNS, DHCP state, counters |
-| `netconfig` | static address, netmask, gateway and DNS, or DHCP again |
-| `ping [-c count] [-i wait] host` | ICMP echo |
-| `resolve name ...` | look up names |
-| `netecho [-u] port [address message]` | TCP or UDP echo server, or send a message to one |
-| `ssh [-p port] [-i key] [-l user] [-t] [-T] [user@]host [command]` | SSH client |
+| `netconfig` | IPv4 or IPv6 configuration |
+| `netstat [-46alntu]` | numeric TCP and UDP endpoints and states |
+| `netstat [-46n] neighbors` | ARP and IPv6 neighbor cache, also available with `-N` |
+| `ping [-6] [-c count] [-i wait] host` | ICMP echo |
+| `resolve [-6] name ...` | look up names |
+| `netecho [-6] [-u] port [host message]` | TCP or UDP echo server, or send a message to one |
+| `ssh [-6] [-p port] [-i key] [-l user] [-t] [-T] [user@]host [command]` | SSH client |
+| `sftp [-6] [-P port] [-i key] [user@]host` | SFTP version 3 client |
 | `sshd [-p port] [-d]` | SSH server, started by the supervisor |
 | `ssh-keygen [-t ed25519] [-f file] [-C comment] [-l]` | make or fingerprint a key |
+
+Use `-4` or `-6` to select an address family, `-t` or `-u` to select
+TCP or UDP and `-l` for listeners and bound UDP sockets. The default
+includes all states. `-a` selects all states and `-n` selects numeric
+output, which is already the default. Neighbor entries show interface,
+address, link-layer address, reachability and router status.
+
+For IPv4, `INCOMPLETE` means ARP is waiting for a reply and the link address
+is unknown. `REACHABLE` means a cached mapping is within its normal lifetime.
+`STALE` means its next use will trigger a refresh, and `PROBE` means lwIP
+has sent a refresh request. These states describe the ARP cache. IPv6 uses
+Neighbor Discovery's own state machine, including `DELAY`.
 
 ## SSH
 
@@ -94,5 +144,30 @@ then tries `/etc/hosts`, then asks the servers for an A record over UDP.
 `chacha20-poly1305@openssh.com`, plus `kex-strict`. The crypto is OpenBSD's.
 It talks to OpenSSH 10. Host keys go to `~/.ssh/known_hosts`,
 `~/.ssh/id_ed25519` is tried before a password, and `sshd` reads
-`~/.ssh/authorized_keys`. The host key is created on first start. There is
-no agent forwarding and no `scp` yet.
+`~/.ssh/authorized_keys`. The host key is created on first start. The server listens on IPv4. There is
+no agent forwarding or `scp`.
+
+## SFTP
+
+The SSH server accepts the `sftp` subsystem on a session without a PTY.
+It runs under the authenticated account, starting in its home directory
+with the same filesystem permissions as a shell session. It supports
+SFTP version 3, including file and directory operations, attributes,
+symbolic links and the OpenSSH `posix-rename` and `fsync` extensions.
+
+The FNU client uses `ssh -s` for transport and shares the SSH host key
+and authentication settings. It accepts commands interactively or on
+standard input. Paths with spaces can be quoted.
+
+```text
+sftp user@host
+sftp> pwd
+sftp> ls
+sftp> put local.txt remote.txt
+sftp> get remote.txt copy.txt
+sftp> quit
+```
+
+Other commands include `cd`, `mkdir`, `rmdir`, `rm`, `rename` and `help`.
+Transfers operate on individual files. A failed transfer can leave a
+partial destination file.

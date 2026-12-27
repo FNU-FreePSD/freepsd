@@ -107,7 +107,10 @@ FNU_CRT_SRC=lib/csu/fnucrt.S
 FNU_CRT=${OBJDIR}/lib/csu/fnucrt.o
 FNU_ONLY=tests/fnuonly.c tests/fnuthreads.c
 # LIBRARIES
-LIBS=fnu c util z crypt ssh m
+LIBS=fnu c util z crypt ssh m cpp
+LIB_cpp_SRCS=lib/libcpp/lex.c lib/libcpp/macro.c lib/libcpp/expr.c lib/libcpp/process.c
+LIBS.cpp=cpp
+LIBS.cpptest=cpp
 LIB_fnu_SRCS=lib/libfnu/usys.S lib/libfnu/table.c lib/libfnu/net.c lib/libfnu/errstr.c \
 	lib/libfnu/resolve.c
 # included by regexec.c
@@ -285,7 +288,7 @@ USER_BINS+=${OBJDIR}/${src:R}
 .endfor
 # MULTI-FILE PROGRAMS
 PROGS=tr pax dd hexdump compress vi cp mv cmp xargs ls find grep sed diff awk install unifdef pr vis lam rs banner ed patch \
-	ssh sshd ssh-keygen sshtest
+	ssh sshd sftp ssh-keygen sshtest
 PROG_tr_DIR=user/tr
 PROG_tr_SRCS=tr.c str.c
 PROG_pax_DIR=user/pax
@@ -349,11 +352,13 @@ PROG_vi_DIR=user/vi
 PROG_vi_SRCS=vi.c ex.c lbuf.c mot.c sbuf.c ren.c dir.c syn.c reg.c led.c uc.c \
 	term.c rset.c rstr.c regex.c cmd.c tag.c conf.c lsp.c json.c sys.c
 # ssh
-.for p in ssh sshd ssh-keygen sshtest
+.for p in ssh sshd sftp ssh-keygen sshtest
 PROG_${p}_DIR=user/ssh
 PROG_${p}_SRCS=${p}.c
 PROG_${p}_LIBS=ssh util crypt
 .endfor
+PROG_sshd_SRCS+=sftp_server.c sftp_wire.c
+PROG_sftp_SRCS+=sftp_wire.c
 PROG_sshtest_DIR=tests
 PROG_sshtest_CFLAGS=-Iuser/ssh
 .for p in ${PROGS}
@@ -652,11 +657,14 @@ FIRSTBOOT_GECOS?=Administrator
 FIRSTBOOT_HASH?=$$2b$$10$$CxFGI6QcwErxc9x7VLuCmeE9E.VOwPo3eylNejAfnHgoMWAoZ24Au
 SKEL_FILES!=cd ${.CURDIR} && find etc/skel -type f -print
 ROOT_TREE=${OBJDIR}/root
+PRODUCT_NAME!=sed -n 's/^\#define FNU_PRODUCT_NAME "\(.*\)"$$/\1/p' inc/product.h
+PRODUCT_VERSION!=sed -n 's/^\#define FNU_PRODUCT_VERSION "\(.*\)"$$/\1/p' inc/product.h
+CPP_HEADERS!=cd ${.CURDIR} && find include inc -type f -name '*.h' -print
 ROOT_UUID=${OBJDIR}/root.uuid
 KEYMAPS!=cd ${.CURDIR} && find share/vt/keymaps -type f -print
 SMIT_MENUS!=cd ${.CURDIR} && find share/fnu/smit -type f -print
 RC_FILES!=cd ${.CURDIR} && find etc/rc.d -type f -print
-${OBJDIR}/root.stamp: ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKEFILE_DEP} etc/filesystems etc/master.passwd etc/passwd etc/group etc/doas.conf etc/motd etc/profile etc/shrc etc/myname etc/hosts etc/shells etc/rc.conf etc/init.conf etc/users.conf etc/sysctl.conf etc/syslog.conf etc/fnupkg.conf ${RC_FILES} ${SKEL_FILES} ${KEYMAPS} ${SMIT_MENUS} share/misc/units.lib ${BASE_LIST} ${REPO_ONLY_LIST} ${DEMO_PKGS}
+${OBJDIR}/root.stamp: inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKEFILE_DEP} etc/filesystems etc/master.passwd etc/passwd etc/group etc/doas.conf etc/motd etc/profile etc/shrc etc/myname etc/hosts etc/shells etc/rc.conf etc/init.conf etc/users.conf etc/sysctl.conf etc/syslog.conf etc/fnupkg.conf ${RC_FILES} ${SKEL_FILES} ${KEYMAPS} ${SMIT_MENUS} share/misc/units.lib ${BASE_LIST} ${REPO_ONLY_LIST} ${DEMO_PKGS}
 	rm -rf ${ROOT_TREE}
 	mkdir -p ${ROOT_TREE}/usr/bin ${ROOT_TREE}/etc ${ROOT_TREE}/dev ${ROOT_TREE}/mnt ${ROOT_TREE}/data ${ROOT_TREE}/tmp
 	mkdir -p ${ROOT_TREE}/var/run ${ROOT_TREE}/var/log/svc ${ROOT_TREE}/var/tmp ${ROOT_TREE}/var/empty ${ROOT_TREE}/var/db
@@ -694,11 +702,17 @@ ${OBJDIR}/root.stamp: ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKE
 			[ -f "$$f" ] && install -m 0644 "$$f" ${ROOT_TREE}/var/db/fnupkg/files/; \
 		done; \
 	fi
+	mkdir -p ${ROOT_TREE}/usr/include/inc ${ROOT_TREE}/usr/lib
+	cp -R include/. ${ROOT_TREE}/usr/include/
+	for h in inc/*.h; do install -m 0644 "$$h" ${ROOT_TREE}/usr/include/inc/; done
+	install -m 0644 ${LIB_cpp} ${ROOT_TREE}/usr/lib/
 	mkdir -p ${ROOT_TREE}/usr/tests
 	for b in ${INSTALL_TESTS}; do install -m 0555 ${.CURDIR}/$$b ${ROOT_TREE}/usr/tests/; done
 	install -m 0555 ${.CURDIR}/tests/run ${ROOT_TREE}/usr/tests/run
 	${MKIMG} -G > ${ROOT_UUID}
-	install -m 0644 ${.CURDIR}/etc/filesystems ${.CURDIR}/etc/passwd ${.CURDIR}/etc/group ${.CURDIR}/etc/motd ${.CURDIR}/etc/profile ${.CURDIR}/etc/shrc ${.CURDIR}/etc/myname ${.CURDIR}/etc/hosts ${.CURDIR}/etc/shells ${.CURDIR}/etc/rc.conf ${.CURDIR}/etc/init.conf ${.CURDIR}/etc/users.conf ${.CURDIR}/etc/sysctl.conf ${.CURDIR}/etc/syslog.conf ${.CURDIR}/etc/fnupkg.conf ${ROOT_TREE}/etc/
+	install -m 0644 ${.CURDIR}/etc/filesystems ${.CURDIR}/etc/passwd ${.CURDIR}/etc/group ${.CURDIR}/etc/profile ${.CURDIR}/etc/shrc ${.CURDIR}/etc/myname ${.CURDIR}/etc/hosts ${.CURDIR}/etc/shells ${.CURDIR}/etc/rc.conf ${.CURDIR}/etc/init.conf ${.CURDIR}/etc/users.conf ${.CURDIR}/etc/sysctl.conf ${.CURDIR}/etc/syslog.conf ${.CURDIR}/etc/fnupkg.conf ${ROOT_TREE}/etc/
+	printf '%s %s\n\n' '${PRODUCT_NAME}' '${PRODUCT_VERSION}' > ${ROOT_TREE}/etc/motd
+	cat etc/motd >> ${ROOT_TREE}/etc/motd
 	printf 'from=/dev/part-by-label/fnu-swap type=swap at=boot\n' >> ${ROOT_TREE}/etc/filesystems
 	printf 'from=/dev/part-by-uuid/%s on=/ type=ufs2 mode=rw at=boot\n' "$$(cat ${ROOT_UUID})" >> ${ROOT_TREE}/etc/filesystems
 	mkdir -p ${ROOT_TREE}/etc/rc.d

@@ -78,6 +78,17 @@ void etharp_tmr(void);
 ssize_t etharp_find_addr(struct netif *netif, const ip4_addr_t *ipaddr,
          struct eth_addr **eth_ret, const ip4_addr_t **ip_ret);
 int etharp_get_entry(size_t i, ip4_addr_t **ipaddr, struct netif **netif, struct eth_addr **eth_ret);
+/* Read-only view including entries awaiting address resolution. */
+enum etharp_neighbor_state {
+  ETHARP_NEIGHBOR_EMPTY = 0,
+  ETHARP_NEIGHBOR_INCOMPLETE,
+  ETHARP_NEIGHBOR_REACHABLE,
+  ETHARP_NEIGHBOR_STALE,
+  ETHARP_NEIGHBOR_PROBE,
+  ETHARP_NEIGHBOR_STATIC
+};
+enum etharp_neighbor_state etharp_get_neighbor(size_t i, const ip4_addr_t **ipaddr,
+    struct netif **netif, const struct eth_addr **eth_ret);
 err_t etharp_output(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr);
 err_t etharp_query(struct netif *netif, const ip4_addr_t *ipaddr, struct pbuf *q);
 err_t etharp_request(struct netif *netif, const ip4_addr_t *ipaddr);

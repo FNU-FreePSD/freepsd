@@ -94,6 +94,8 @@ int sys_procinfo(struct proc *, const register_t *, register_t *);
 int sys_hwinfo(struct proc *, const register_t *, register_t *);
 int sys_diskinfo(struct proc *, const register_t *, register_t *);
 int sys_netinfo(struct proc *, const register_t *, register_t *);
+int sys_netconfig6(struct proc *, const register_t *, register_t *);
+int sys_nettable(struct proc *, const register_t *, register_t *);
 int sys_netconfig(struct proc *, const register_t *, register_t *);
 int sys_rtctime(struct proc *, const register_t *, register_t *);
 int sys_gettime(struct proc *, const register_t *, register_t *);
@@ -194,6 +196,8 @@ static int (*syscalls[])(struct proc *, const register_t *, register_t *) = {
     [SYS_hwinfo]       = sys_hwinfo,
     [SYS_diskinfo]     = sys_diskinfo,
     [SYS_netinfo]      = sys_netinfo,
+    [SYS_netconfig6]   = sys_netconfig6,
+    [SYS_nettable]     = sys_nettable,
     [SYS_netconfig]    = sys_netconfig,
     [SYS_rtctime]      = sys_rtctime,
     [SYS_gettime]      = sys_gettime,

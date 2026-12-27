@@ -18,6 +18,7 @@
 #define PF_INET6 AF_INET6
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#define SOCK_RAW 3
 #define SOCK_NONBLOCK 0x4000
 #define SOCK_CLOEXEC 0x8000
 #define SHUT_RD 0

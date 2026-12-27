@@ -8,7 +8,7 @@
 #define LINE 512
 #define DNS_PORT 53
 #define T_A 1
-#define T_CNAME 5
+#define T_AAAA 28
 #define C_IN 1
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
@@ -23,9 +23,42 @@ static int same(const char *a, const char *b) {
 
 static int blank(int c) { return c == ' ' || c == '\t'; }
 
-static int hosts_line(char *line, const char *name, uint8 addr[4]) {
+static int width(int type) { return type == T_AAAA ? 16 : 4; }
+
+static int parse(const char *text, int type, uint8 *addr, uint32 *scope) {
+  char literal[64];
+  int i;
+  uint32 zone = 0;
+
+  if (type == T_A)
+    return fnu_addr_parse(text, addr);
+  for (i = 0; text[i] && text[i] != '%'; i++) {
+    if (i >= (int)sizeof(literal) - 1)
+      return -FNU_ERR_INVALID;
+    literal[i] = text[i];
+  }
+  literal[i] = 0;
+  if (text[i]) {
+    while (text[++i]) {
+      if (text[i] < '0' || text[i] > '9')
+        return -FNU_ERR_INVALID;
+      zone = zone * 10 + (text[i] - '0');
+      if (zone > 255) // lwIP netif index
+        return -FNU_ERR_INVALID;
+    }
+    if (!zone || !scope)
+      return -FNU_ERR_INVALID;
+  }
+  if (fnu_addr6_parse(literal, addr) < 0)
+    return -FNU_ERR_INVALID;
+  if (scope)
+    *scope = zone;
+  return 0;
+}
+
+static int hosts_line(char *line, const char *name, int type, uint8 *addr, uint32 *scope) {
   char *p = line, *word, *cut;
-  uint8 a[4];
+  char *address;
 
   for (cut = line; *cut != 0 && *cut != '#'; cut++)
     ;
@@ -37,8 +70,7 @@ static int hosts_line(char *line, const char *name, uint8 addr[4]) {
   if (*p == 0)
     return 0;
   *p++ = 0;
-  if (fnu_addr_parse(word, a) < 0)
-    return 0;
+  address = word;
   for (;;) {
     while (blank(*p))
       p++;
@@ -48,17 +80,12 @@ static int hosts_line(char *line, const char *name, uint8 addr[4]) {
       ;
     if (*p != 0)
       *p++ = 0;
-    if (same(word, name)) {
-      addr[0] = a[0];
-      addr[1] = a[1];
-      addr[2] = a[2];
-      addr[3] = a[3];
-      return 1;
-    }
+    if (same(word, name))
+      return parse(address, type, addr, scope) == 0;
   }
 }
 
-static int from_hosts(const char *name, uint8 addr[4]) {
+static int from_hosts(const char *name, int type, uint8 *addr, uint32 *scope) {
   char chunk[1024], line[LINE];
   struct fnu_segment seg = {chunk, sizeof(chunk)};
   int fd, used = 0, found = 0, i;
@@ -75,38 +102,58 @@ static int from_hosts(const char *name, uint8 addr[4]) {
       }
       line[used] = 0;
       used = 0;
-      found = hosts_line(line, name, addr);
+      found = hosts_line(line, name, type, addr, scope);
     }
   if (!found && used > 0) {
     line[used] = 0;
-    found = hosts_line(line, name, addr);
+    found = hosts_line(line, name, type, addr, scope);
   }
   fnu_close(fd);
   return found;
 }
 
-static int servers(uint8 out[SERVERS_MAX][4]) {
-  char text[128], word[16];
-  uint64 len = sizeof(text);
-  int n = 0, i = 0, w;
+union server {
+  struct fnu_inetaddr v4;
+  struct fnu_inet6addr v6;
+};
 
-  if (fnu_sysctl("net.inet.dns.servers", text, &len, 0, 0) < 0)
+static int servers(union server *out, int type) {
+  char text[256];
+  const char *key = type == T_A ? "net.inet.dns.servers" : "net.inet6.dns.servers";
+  uint64 len = sizeof(text);
+  int n = 0, i = 0, start;
+
+  if (fnu_sysctl(key, text, &len, 0, 0) < 0)
     return 0;
   text[sizeof(text) - 1] = 0;
-  while (text[i] != 0 && n < SERVERS_MAX) {
+  while (text[i] && n < SERVERS_MAX) {
     while (text[i] == ' ')
       i++;
-    for (w = 0; text[i] != 0 && text[i] != ' '; i++)
-      if (w < (int)sizeof(word) - 1)
-        word[w++] = text[i];
-    word[w] = 0;
-    if (w > 0 && fnu_addr_parse(word, out[n]) == 0)
-      n++;
+    start = i;
+    while (text[i] && text[i] != ' ')
+      i++;
+    if (text[i])
+      text[i++] = 0;
+    union server *s = &out[n];
+    if (type == T_A) {
+      if (fnu_addr_parse(text + start, s->v4.addr) < 0)
+        continue;
+      s->v4.len = sizeof(s->v4);
+      s->v4.family = FNU_NET_INET;
+      s->v4.port = (uint16)((DNS_PORT >> 8) | (DNS_PORT << 8));
+    } else {
+      if (parse(text + start, type, s->v6.addr, &s->v6.scope_id) < 0)
+        continue;
+      s->v6.len = sizeof(s->v6);
+      s->v6.family = FNU_NET_INET6;
+      s->v6.port = (uint16)((DNS_PORT >> 8) | (DNS_PORT << 8));
+    }
+    n++;
   }
   return n;
 }
 
-static int query(uint8 *q, const char *name, uint16 id) {
+static int query(uint8 *q, const char *name, uint16 id, int type) {
   int len = 12, label, i;
 
   for (i = 0; i < 12; i++)
@@ -129,7 +176,7 @@ static int query(uint8 *q, const char *name, uint16 id) {
   }
   q[len++] = 0;
   q[len++] = 0;
-  q[len++] = T_A;
+  q[len++] = (uint8)type;
   q[len++] = 0;
   q[len++] = C_IN;
   return len;
@@ -148,17 +195,23 @@ static int skip_name(const uint8 *p, int at, int len) {
 
 static uint16 be16(const uint8 *p) { return (uint16)((p[0] << 8) | p[1]); }
 
-static int answer(const uint8 *p, int len, uint16 id, uint8 addr[4]) {
+static int answer(const uint8 *p, int len, const uint8 *q, int qlen,
+                  int wanted, uint8 *addr) {
   int at, an, i;
 
-  if (len < 12 || be16(p) != id || !(p[2] & 0x80))
+  if (len < qlen || be16(p) != be16(q) || (p[2] & 0xf8) != 0x80 ||
+      be16(p + 4) != 1)
     return -1;
+  // Match the echoed question including QTYPE and QCLASS.
+  for (at = 12; at < qlen; at++)
+    if (lower(p[at]) != lower(q[at]))
+      return -1;
+  if (p[2] & 0x02) // truncated
+    return -2;
   if ((p[3] & 0x0f) == 3)
     return 0;
   if ((p[3] & 0x0f) != 0)
     return -2;
-  if ((at = skip_name(p, 12, len)) < 0 || (at += 4) > len)
-    return -1;
   an = be16(p + 6);
   for (i = 0; i < an; i++) {
     uint16 type, class, rdlen;
@@ -171,11 +224,9 @@ static int answer(const uint8 *p, int len, uint16 id, uint8 addr[4]) {
     at += 10;
     if (at + rdlen > len)
       return -1;
-    if (type == T_A && class == C_IN && rdlen == 4) {
-      addr[0] = p[at];
-      addr[1] = p[at + 1];
-      addr[2] = p[at + 2];
-      addr[3] = p[at + 3];
+    if (type == wanted && class == C_IN && rdlen == width(wanted)) {
+      for (int j = 0; j < rdlen; j++)
+        addr[j] = p[at + j];
       return 1;
     }
     at += rdlen;
@@ -183,29 +234,36 @@ static int answer(const uint8 *p, int len, uint16 id, uint8 addr[4]) {
   return 0;
 }
 
-static int ask(int fd, const uint8 server[4], const uint8 *q, int qlen, uint16 id,
-               int ms, uint8 addr[4]) {
-  struct fnu_inetaddr to, from;
+static int same_server(const union server *a, const union server *b) {
+  int v6 = a->v4.family == FNU_NET_INET6;
+  const uint8 *x = v6 ? a->v6.addr : a->v4.addr;
+  const uint8 *y = v6 ? b->v6.addr : b->v4.addr;
+
+  if (a->v4.family != b->v4.family || a->v4.port != b->v4.port ||
+      (v6 && a->v6.scope_id != b->v6.scope_id))
+    return 0;
+  for (int i = 0; i < (v6 ? 16 : 4); i++)
+    if (x[i] != y[i])
+      return 0;
+  return 1;
+}
+
+static int ask(int fd, union server *to, const uint8 *q, int qlen,
+               int ms, int type, uint8 *addr) {
+  union server from;
   struct fnu_segment seg;
   struct fnu_msg m;
   uint8 reply[PACKET];
   long n;
-  int r, i;
+  int r;
 
-  for (i = 0; i < (int)sizeof(to); i++)
-    ((uint8 *)&to)[i] = 0;
-  to.len = sizeof(to);
-  to.family = FNU_NET_INET;
-  to.port = (uint16)((DNS_PORT >> 8) | (DNS_PORT << 8));
-  for (i = 0; i < 4; i++)
-    to.addr[i] = server[i];
   seg.base = (void *)q;
   seg.len = (uint64)qlen;
   m.iov = &seg;
   m.iovcnt = 1;
   m.flags = 0;
-  m.addr = &to;
-  m.addrlen = sizeof(to);
+  m.addr = to;
+  m.addrlen = to->v4.len;
   m.nfds = 0;
   m.fds = 0;
   if ((n = fnu_send(fd, &m, 0)) < 0)
@@ -219,19 +277,18 @@ static int ask(int fd, const uint8 server[4], const uint8 *q, int qlen, uint16 i
     m.addrlen = sizeof(from);
     if ((n = fnu_recv(fd, &m, 0)) < 0)
       return (int)n;
-    if (from.port != to.port || from.addr[0] != server[0] ||
-        from.addr[1] != server[1] || from.addr[2] != server[2] ||
-        from.addr[3] != server[3])
+    if (m.addrlen != to->v4.len || !same_server(to, &from))
       continue;
-    if ((r = answer(reply, (int)n, id, addr)) == -2)
+    if ((r = answer(reply, (int)n, q, qlen, type, addr)) == -2)
       return -FNU_ERR_REFUSED;
     if (r >= 0)
       return r ? 0 : -FNU_ERR_NOTFOUND;
   }
 }
 
-int fnu_resolve(const char *name, uint8 addr[4], int ms) {
-  uint8 list[SERVERS_MAX][4], q[PACKET];
+static int resolve(const char *name, int type, uint8 *addr, uint32 *scope, int ms) {
+  union server list[2 * SERVERS_MAX] = {0};
+  uint8 q[PACKET];
   int nserv, qlen, fd, r = -FNU_ERR_NOTFOUND, round, i, each;
   uint16 id;
 
@@ -240,26 +297,45 @@ int fnu_resolve(const char *name, uint8 addr[4], int ms) {
       return -FNU_ERR_NAMETOOLONG;
   if (i == 0 || ms <= 0)
     return -FNU_ERR_INVALID;
-  if (fnu_addr_parse(name, addr) == 0 || from_hosts(name, addr))
+  if (scope)
+    *scope = 0;
+  if (parse(name, type, addr, scope) == 0)
     return 0;
-  if ((nserv = servers(list)) == 0)
+  for (i = 0; name[i]; i++)
+    if (name[i] == ':' || name[i] == '%')
+      return -FNU_ERR_INVALID;
+  if (from_hosts(name, type, addr, scope))
+    return 0;
+  nserv = servers(list, type);
+  nserv += servers(list + nserv, type == T_A ? T_AAAA : T_A);
+  if (!nserv)
     return -FNU_ERR_NOTFOUND;
-  if (fnu_random(&id, sizeof(id)) < 0)
-    id = 0x5f5f;
-  if ((qlen = query(q, name, id)) < 0)
+  if ((r = fnu_random(&id, sizeof(id))) < 0)
+    return r;
+  if ((qlen = query(q, name, id, type)) < 0)
     return qlen;
-  if ((fd = fnu_socket(FNU_NET_INET, FNU_SOCKET_DATAGRAM, 0)) < 0)
-    return fd;
   each = ms / (2 * nserv);
   if (each < 1)
     each = 1;
   for (round = 0; round < 2; round++)
     for (i = 0; i < nserv; i++) {
-      r = ask(fd, list[i], q, qlen, id, each, addr);
+      fd = fnu_socket(list[i].v4.family, FNU_SOCKET_DATAGRAM, 0);
+      if (fd < 0) {
+        r = fd;
+        continue;
+      }
+      r = ask(fd, &list[i], q, qlen, each, type, addr);
+      fnu_close(fd);
       if (r == 0 || r == -FNU_ERR_NOTFOUND)
-        goto done;
+        return r;
     }
-done:
-  fnu_close(fd);
   return r;
+}
+
+int fnu_resolve(const char *name, uint8 addr[4], int ms) {
+  return resolve(name, T_A, addr, 0, ms);
+}
+
+int fnu_resolve6(const char *name, uint8 addr[16], uint32 *scope, int ms) {
+  return resolve(name, T_AAAA, addr, scope, ms);
 }

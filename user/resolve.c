@@ -1,57 +1,39 @@
-#include "inc/fnu.h"
-
-static uint64 len(const char *s) {
-  uint64 n = 0;
-
-  while (s[n] != 0)
-    n++;
-  return n;
-}
-
-static void out(int fd, const char *s) {
-  struct fnu_segment seg;
-
-  seg.base = (void *)s;
-  seg.len = len(s);
-  fnu_write(fd, &seg, 1, FNU_IO_HERE);
-}
-
-static char *number(char *p, int v) {
-  if (v >= 100)
-    *p++ = (char)('0' + v / 100);
-  if (v >= 10)
-    *p++ = (char)('0' + v / 10 % 10);
-  *p++ = (char)('0' + v % 10);
-  return p;
-}
+#include <arpa/inet.h>
+#include <fnu/net.h>
+#include <fnu/sys.h>
+#include <stdio.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
-  uint8 a[4];
-  char text[16], *p;
-  int i, k, r, status = 0;
+  union fnu_sockaddr to;
+  char text[INET6_ADDRSTRLEN];
+  int first = 1, status = 0, family = AF_INET;
 
-  if (argc < 2) {
-    out(2, "usage: resolve name ...\n");
+  if (argc > 1 && strcmp(argv[1], "-6") == 0) {
+    family = AF_INET6;
+    first++;
+  }
+  if (first == argc) {
+    dprintf(2, "usage: resolve [-6] name ...\n");
     return 2;
   }
-  for (i = 1; i < argc; i++) {
-    if ((r = fnu_resolve(argv[i], a, 5000)) < 0) {
-      out(2, "resolve: ");
-      out(2, argv[i]);
-      out(2, ": ");
-      out(2, fnu_errstr(r));
-      out(2, "\n");
+  for (int i = first; i < argc; i++) {
+    int r = fnu_sockaddr_init(&to, family, argv[i], 0, 5000);
+    if (r < 0) {
+      dprintf(2, "resolve: %s: %s\n", argv[i], fnu_errstr(r));
       status = 1;
       continue;
     }
-    for (p = text, k = 0; k < 4; k++) {
-      p = number(p, a[k]);
-      *p++ = k < 3 ? '.' : 0;
+    const void *addr = family == AF_INET6 ? (void *)&to.v6.sin6_addr
+                                         : (void *)&to.v4.sin_addr;
+    if (!inet_ntop(family, addr, text, sizeof(text))) {
+      status = 1;
+      continue;
     }
-    out(1, argv[i]);
-    out(1, " ");
-    out(1, text);
-    out(1, "\n");
+    printf("%s %s", argv[i], text);
+    if (family == AF_INET6 && to.v6.sin6_scope_id)
+      printf("%%%u", to.v6.sin6_scope_id);
+    printf("\n");
   }
   return status;
 }

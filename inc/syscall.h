@@ -107,6 +107,7 @@
 #define SYS_netinfo      114
 #define SYS_netconfig    115
 #define SYS_flock        116
+#define SYS_netconfig6   117
 #define SYS_rtctime      118
 #define SYS_gettime      119
 #define SYS_random       120
@@ -116,6 +117,8 @@
 #define SYS_sendsyslog   124
 #define SYS_settime      125
 #define SYS_slewtime     126
+
+#define SYS_nettable     127
 
 #define NSYSCALL 128
 

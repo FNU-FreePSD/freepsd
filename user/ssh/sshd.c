@@ -19,6 +19,7 @@
 #include <fnu/sys.h>
 #include <fnu/crypt.h>
 #include "ssh.h"
+#include "sftp.h"
 #include <utmp.h>
 #include <err.h>
 #include <util.h>
@@ -38,7 +39,10 @@ struct session {
   int open, sent_eof, sent_close, got_close;
   int master, in, out, err;
   int child;
-  int pty;
+  int pty, sftp;
+  unsigned char *pending;
+  uint32_t queued;
+  int input_eof;
   char term[32];
   struct termios modes;
   struct winsize ws;
@@ -331,12 +335,39 @@ static int start_child(struct session *se) {
       logwtmp(se->line, se->who.pw_name, host);
     }
   } else {
-    if (pipe(pin) < 0 || pipe(pout) < 0 || pipe(perr) < 0)
+    if (pipe(pin) < 0)
       return -1;
+    if (pipe(pout) < 0) {
+      close(pin[0]);
+      close(pin[1]);
+      return -1;
+    }
+    if (pipe(perr) < 0) {
+      close(pin[0]);
+      close(pin[1]);
+      close(pout[0]);
+      close(pout[1]);
+      return -1;
+    }
   }
 
-  if ((se->child = fork()) < 0)
+  if ((se->sftp && fcntl(pin[1], F_SETFL, O_NONBLOCK) < 0) ||
+      (se->child = fork()) < 0) {
+    if (se->pty) {
+      close(se->master);
+      close(slave);
+      se->master = -1;
+    } else {
+      close(pin[0]);
+      close(pin[1]);
+      close(pout[0]);
+      close(pout[1]);
+      close(perr[0]);
+      close(perr[1]);
+    }
+    se->child = 0;
     return -1;
+  }
   if (se->child == 0) {
     close(se->s->fd);
     if (se->pty) {
@@ -365,6 +396,8 @@ static int start_child(struct session *se) {
     child_env(se);
     if (se->who.pw_dir[0] && chdir(se->who.pw_dir) < 0)
       chdir("/");
+    if (se->sftp)
+      _exit(sftp_server());
     if (se->command[0]) {
       argv[0] = shell;
       argv[1] = "-c";
@@ -402,7 +435,16 @@ static int handle_request(struct session *se, struct sbuf *p) {
     return -1;
   want_reply = sb_get_u8(p);
   ssh_log(se->s, "channel request %s", kind);
-  if (strcmp(kind, "pty-req") == 0) {
+  if (strcmp(kind, "subsystem") == 0) {
+    char name[32];
+    if (!se->pty && !se->child && sb_get_cstring(p, name, sizeof(name)) == 0 &&
+        !strcmp(name, "sftp") && !sb_left(p)) {
+      se->sftp = 1;
+      ok = start_child(se) == 0;
+      if (!ok)
+        se->sftp = 0;
+    }
+  } else if (strcmp(kind, "pty-req") == 0 && !se->child) {
     const unsigned char *modes;
     uint32_t n;
 
@@ -466,6 +508,15 @@ static int handle_packet(struct session *se, int type, struct sbuf *p) {
     if ((d = sb_get_string(p, &n)) == 0 || n > se->lwin)
       return -1;
     se->lwin -= n;
+    if (se->sftp) {
+      if (se->input_eof || se->in < 0 || n > WINDOW - se->queued)
+        return -1;
+      if (!se->pending && !(se->pending = malloc(WINDOW)))
+        return -1;
+      memcpy(se->pending + se->queued, d, n);
+      se->queued += n;
+      return 0;
+    }
     if (se->in >= 0 && n > 0 && ssh_writen(se->in, d, n) < 0) {
       close(se->in);
       se->in = -1;
@@ -484,6 +535,10 @@ static int handle_packet(struct session *se, int type, struct sbuf *p) {
   case SSH_MSG_CHANNEL_REQUEST:
     return handle_request(se, p);
   case SSH_MSG_CHANNEL_EOF:
+    if (se->sftp && se->queued) {
+      se->input_eof = 1;
+      return 0;
+    }
     if (se->in >= 0) {
       if (se->pty) {
         unsigned char eof = se->have_modes ? se->modes.c_cc[VEOF] : 4;
@@ -584,6 +639,28 @@ static int session_open(struct session *se) {
   return -1;
 }
 
+// Keep the channel moving while the subsystem is writing its replies.
+static int forward_input(struct session *se) {
+  ssize_t n = write(se->in, se->pending, se->queued);
+  if (n < 0 && (errno == EAGAIN || errno == EINTR))
+    return 0;
+  if (n <= 0)
+    return -1;
+  se->queued -= (uint32_t)n;
+  memmove(se->pending, se->pending + n, se->queued);
+  if (se->input_eof && !se->queued) {
+    close(se->in);
+    se->in = -1;
+  }
+  uint32_t consumed = WINDOW - se->lwin - se->queued;
+  if (consumed >= WINDOW / 2 || (se->lwin == 0 && consumed)) {
+    if (send_window_adjust(se, consumed) < 0)
+      return -1;
+    se->lwin += consumed;
+  }
+  return 0;
+}
+
 static void session_run(struct session *se) {
   static char buf[MAXPACKET];
   struct sbuf p;
@@ -591,18 +668,21 @@ static void session_run(struct session *se) {
 
   sb_init(&p);
   while (!se->got_close || !se->sent_close) {
-    fd_set rd;
+    fd_set rd, wr;
     struct timeval zero = {0, 0};
     uint32_t can = se->rwin < sizeof(buf) ? se->rwin : sizeof(buf);
     int outdone = se->out < 0 && se->err < 0, pend = ssh_pending(se->s);
 
     FD_ZERO(&rd);
+    FD_ZERO(&wr);
+    if (se->queued && se->in >= 0)
+      FD_SET(se->in, &wr);
     FD_SET(se->s->fd, &rd);
     if (se->out >= 0 && can > 0)
       FD_SET(se->out, &rd);
     if (se->err >= 0 && can > 0)
       FD_SET(se->err, &rd);
-    if (select(FD_SETSIZE, &rd, 0, 0, pend ? &zero : 0) < 0)
+    if (select(FD_SETSIZE, &rd, &wr, 0, pend ? &zero : 0) < 0)
       break;
     if (pend)
       FD_SET(se->s->fd, &rd);
@@ -613,6 +693,8 @@ static void session_run(struct session *se) {
       if (handle_packet(se, type, &p) < 0)
         break;
     }
+    if (se->queued && se->in >= 0 && FD_ISSET(se->in, &wr) && forward_input(se) < 0)
+      break;
     if (se->out >= 0 && FD_ISSET(se->out, &rd)) {
       n = (int)read(se->out, buf, can > se->rmax ? se->rmax : can);
       if (n > 0) {
@@ -655,6 +737,7 @@ static void session_run(struct session *se) {
   }
   sb_free(&p);
   sb_free(&se->data);
+  free(se->pending);
   if (se->in >= 0)
     close(se->in);
   if (se->out >= 0 && se->out != se->in)

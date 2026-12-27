@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <fnu/net.h>
+#include <fnu/sys.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -65,6 +67,22 @@ static void text(void) {
         "bad text is refused");
 }
 
+static int has_socket(int kind, int port, const char *state) {
+  struct fnu_netentry *table;
+  int count = fnu_netentries(&table), found = 0;
+  if (count < 0)
+    return 0;
+  for (int i = 0; i < count; i++) {
+    const struct fnu_netentry *row = &table[i];
+    if (row->kind == kind && row->local.family == FNU_NET_INET6 &&
+        row->local.port == port && !strcmp(row->state, state) &&
+        !memcmp(row->local.address, &in6addr_loopback, 16))
+      found = 1;
+  }
+  fnu_table_free(table);
+  return found;
+}
+
 static void stream(void) {
   struct sockaddr_in6 sin6;
   socklen_t len;
@@ -89,6 +107,9 @@ static void stream(void) {
   c = socket(AF_INET6, SOCK_STREAM, 0);
   check(connect(c, (struct sockaddr *)&sin6, len) == 0, "connected");
   check((s = accept(l, 0, 0)) >= 0, "accepted");
+  check(has_socket(FNU_NET_TCP, TCP_PORT, "LISTEN") &&
+            has_socket(FNU_NET_TCP, TCP_PORT, "ESTABLISHED"),
+        "network table shows listener and active IPv6 connection");
   check(send(c, "ipv6", 4, 0) == 4, "sent");
   check(recv(s, buf, sizeof(buf), 0) == 4 && memcmp(buf, "ipv6", 4) == 0,
         "and it arrived");
@@ -107,6 +128,7 @@ static void dgram(void) {
   b = socket(AF_INET6, SOCK_DGRAM, 0);
   len = loopback6(&sin6, UDP_PORT);
   check(bind(b, (struct sockaddr *)&sin6, len) == 0, "a datagram socket bound");
+  check(has_socket(FNU_NET_UDP, UDP_PORT, "BOUND"), "network table shows IPv6 UDP");
   check(sendto(a, "datagram6", 9, 0, (struct sockaddr *)&sin6, len) == 9, "sent to it");
   check(recv(b, buf, sizeof(buf), 0) == 9 && memcmp(buf, "datagram6", 9) == 0,
         "and it arrived");
@@ -114,9 +136,32 @@ static void dgram(void) {
   close(b);
 }
 
+static void resolve_addresses(void) {
+  union fnu_sockaddr to;
+  struct in6_addr loop = IN6ADDR_LOOPBACK_INIT;
+  uint8 v4[4];
+
+  check(fnu_sockaddr_init(&to, AF_INET6, "localhost", TCP_PORT, 1000) == 0 &&
+            to.v6.sin6_family == AF_INET6 && to.v6.sin6_port == htons(TCP_PORT) &&
+            memcmp(&to.v6.sin6_addr, &loop, sizeof(loop)) == 0,
+        "localhost resolves to IPv6 loopback");
+  check(fnu_resolve("localhost", v4, 1000) == 0 &&
+            memcmp(v4, "\177\0\0\1", sizeof(v4)) == 0,
+        "localhost still resolves to IPv4 loopback");
+  check(fnu_sockaddr_init(&to, AF_INET6, "fe80::abcd%7", UDP_PORT, 1000) == 0 &&
+            to.v6.sin6_scope_id == 7 && to.v6.sin6_addr.s6_addr[14] == 0xab &&
+            to.v6.sin6_addr.s6_addr[15] == 0xcd,
+        "link-local scope and address");
+  check(fnu_sockaddr_init(&to, AF_INET6, "fe80::1%256", 0, 1000) < 0 &&
+            fnu_sockaddr_init(&to, AF_INET6, "fe80::1%", 0, 1000) < 0 &&
+            inet_pton(AF_INET6, "1:2:3:4:5:6:7:8:", &loop) == 0,
+        "invalid scope and trailing colon refused");
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   text();
+  resolve_addresses();
   stream();
   dgram();
   printf("inet6test: %s\n", bad ? "FAILED" : "ok");

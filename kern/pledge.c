@@ -125,6 +125,7 @@ static const uint64_t needs[NSYSCALL] = {
     [SYS_procinfo] = FNU_PLEDGE_PS,
     [SYS_hwinfo] = FNU_PLEDGE_VMINFO,
     [SYS_diskinfo] = FNU_PLEDGE_DISKLABEL,
+    [SYS_nettable] = FNU_PLEDGE_INET | FNU_PLEDGE_PS,
     [SYS_netinfo] = FNU_PLEDGE_INET | FNU_PLEDGE_PS,
     [SYS_rtctime] = S,
     [SYS_gettime] = S,

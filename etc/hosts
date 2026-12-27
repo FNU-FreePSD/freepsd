@@ -2,3 +2,4 @@
 #
 # Read before the name servers are asked, by fnu_resolve in libfnu.
 127.0.0.1	localhost
+::1	localhost ip6-localhost

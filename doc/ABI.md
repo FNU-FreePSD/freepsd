@@ -149,6 +149,7 @@ Under `pledge`, each call needs the promises listed for it in
 | 113 | `int fnu_diskinfo(struct fnu_diskinfo *buf, int capacity)` | every disk; capacity 0 returns the count |
 | 114 | `int fnu_netinfo(struct fnu_ifinfo *buf, int capacity)` | every interface; capacity 0 returns the count |
 | 115 | `int fnu_netconfig(struct fnu_ifconfig *config)` | an address, or a lease asked for; root only |
+| 117 | `int fnu_netconfig6(const struct fnu_ifconfig6 *config)` | replace the static IPv6 configuration or restore automatic configuration, root only |
 | 118 | `int fnu_rtctime(struct fnu_rtctime *t)` | broken down, from the battery clock |
 | 119 | `int fnu_gettime(struct fnu_timespec *t, int which)` | `FNU_CLOCK_WALL` or `_UPTIME`; with `FNU_CLOCK_GRAIN` the clock's step |
 | 120 | `int fnu_random(void *buf, size_t len)` | at most 256 bytes |
@@ -158,6 +159,7 @@ Under `pledge`, each call needs the promises listed for it in
 | 124 | `int fnu_sendsyslog(const char *buf, size_t len, int flags)` | to syslogd; `FNU_LOG_CONSOLE` falls back to the console |
 | 125 | `int fnu_settime(const struct fnu_timespec *now)` | sets the clock and the RTC; root only |
 | 126 | `int fnu_slewtime(const struct fnu_timespec *delta, struct fnu_timespec *left)` | adjtime at 5000 ppm |
+| 127 | `int fnu_nettable(struct fnu_netentry *buf, int capacity)` | TCP and UDP endpoints, neighbors and static IPv6 configuration. Returns the total row count, including rows beyond capacity. |
 
 ## Numbers
 
@@ -184,9 +186,10 @@ Under `pledge`, each call needs the promises listed for it in
 96  send           97  recv           98  shutdown       99  sockaddr
 100 sockopt_set    101 sockopt_get    110 info           111 procinfo
 112 hwinfo         113 diskinfo       114 netinfo        115 netconfig
+116 flock          117 netconfig6
 118 rtctime        119 gettime        120 random         121 sysctl
 122 sysctlnode     123 pledge         124 sendsyslog     125 settime
-126 slewtime
+126 slewtime       127 nettable
 ```
 
 There are 128 slots. Unlisted numbers are not used.

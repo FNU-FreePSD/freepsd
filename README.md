@@ -14,9 +14,9 @@ OpenProninx is no longer an educational operating system based on xv6. It has ev
 
 ---
 
-## FNU — Foundry Not Unix
+## FNU — FNU is Not Unix
 
-**FNU (Foundry Not Unix)** is a collection of free, **GPL-free userspace software** developed specifically for OpenProninx.
+**FNU (FNU is Not Unix)** is a collection of free, **GPL-free userspace software** developed specifically for OpenProninx.
 
 It includes system software such as:
 
@@ -68,6 +68,7 @@ This licensing policy is intentional and applies to the project as a whole.
 * [`doc/ABI.md`](doc/ABI.md): System call ABI reference — stable core ABI (frozen numbers and signatures) and experimental subsystems.
 * [`doc/DRIVERS.md`](doc/DRIVERS.md): Driver framework architecture, lifecycle, and driver development guide.
 * [`doc/SMP.md`](doc/SMP.md): 64-bit Symmetrical Multiprocessing boot sequence and topology.
+* [`doc/CPP.md`](doc/CPP.md) describes the C preprocessor and token API.
 * [`doc/NETWORK.md`](doc/NETWORK.md): Network stack integration, supported NICs, and socket capabilities.
 * [`doc/STORAGE.md`](doc/STORAGE.md): Filesystem layouts, UFS2 volume management, and IDE drivers.
 * [`doc/VIDEO.md`](doc/VIDEO.md): VBE framebuffer configuration and graphics subsystem.

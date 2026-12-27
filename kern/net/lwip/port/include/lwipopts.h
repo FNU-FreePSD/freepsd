@@ -20,7 +20,11 @@
 #define LWIP_ARP 1
 #define LWIP_ETHERNET 1
 #define LWIP_IGMP 0
-#define LWIP_DNS 0
+#define LWIP_DNS 1
+#define LWIP_IPV6_DHCP6 1
+#define LWIP_ND6_RDNSS_MAX_DNS_SERVERS DNS_MAX_SERVERS
+// Keep DHCPv4 DNS in the existing netconfig table.
+#define LWIP_DHCP_MAX_DNS_SERVERS 0
 #define DHCP_ADD_EXTRA_REQUEST_OPTIONS , DHCP_OPTION_DNS_SERVER
 #define LWIP_HOOK_DHCP_PARSE_OPTION(netif, dhcp, state, msg, msg_type, option, len, pbuf, offset) \
   proninx_dhcp_option((msg_type), (option), (len), (pbuf), (offset))
@@ -59,6 +63,10 @@
 #define ETHARP_SUPPORT_STATIC_ENTRIES 0
 
 #define LWIP_HOOK_FILENAME "lwip_hooks.h"
+#define LWIP_HOOK_DNS6_SERVER proninx_dns6_server
+#define LWIP_HOOK_IP6_ROUTE proninx_ip6_route
+#define LWIP_HOOK_ND6_GET_GW proninx_ip6_gateway
+#define LWIP_HOOK_IP6_STATIC proninx_ip6_static
 #define LWIP_HOOK_TCP_ISN proninx_tcp_isn
 #define LWIP_HOOK_TCP_OUT_ADD_TCPOPTS proninx_tcp_out
 

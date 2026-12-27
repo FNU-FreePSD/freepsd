@@ -626,6 +626,39 @@ etharp_get_entry(size_t i, ip4_addr_t **ipaddr, struct netif **netif, struct eth
   }
 }
 
+/* Preserve etharp_get_entry's stable-only contract for existing callers.
+ * The caller holds the core lock while using the returned pointers. */
+enum etharp_neighbor_state
+etharp_get_neighbor(size_t i, const ip4_addr_t **ipaddr, struct netif **netif,
+                    const struct eth_addr **eth_ret)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (i >= ARP_TABLE_SIZE || arp_table[i].state == ETHARP_STATE_EMPTY) {
+    return ETHARP_NEIGHBOR_EMPTY;
+  }
+
+  const struct etharp_entry *entry = &arp_table[i];
+  *ipaddr = &entry->ipaddr;
+  *netif = entry->netif;
+  *eth_ret = NULL;
+  if (entry->state == ETHARP_STATE_PENDING) {
+    return ETHARP_NEIGHBOR_INCOMPLETE;
+  }
+  *eth_ret = &entry->ethaddr;
+#if ETHARP_SUPPORT_STATIC_ENTRIES
+  if (entry->state == ETHARP_STATE_STATIC) {
+    return ETHARP_NEIGHBOR_STATIC;
+  }
+#endif
+  if (entry->state == ETHARP_STATE_STABLE_REREQUESTING_1 ||
+      entry->state == ETHARP_STATE_STABLE_REREQUESTING_2) {
+    return ETHARP_NEIGHBOR_PROBE;
+  }
+  /* A stable mapping is stale when the next use will trigger a refresh. */
+  return entry->ctime >= ARP_AGE_REREQUEST_USED_UNICAST ?
+         ETHARP_NEIGHBOR_STALE : ETHARP_NEIGHBOR_REACHABLE;
+}
+
 /**
  * Responds to ARP requests to us. Upon ARP replies to us, add entry to cache
  * send out queued IP packets. Updates cache with snooped address pairs.

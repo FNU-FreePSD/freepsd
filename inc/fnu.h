@@ -112,6 +112,9 @@ int fnu_procinfo(struct fnu_procinfo *pi, int capacity);
 int fnu_hwinfo(struct fnu_hwinfo *hw);
 int fnu_diskinfo(struct fnu_diskinfo *buf, int capacity);
 int fnu_netinfo(struct fnu_ifinfo *buf, int capacity);
+int fnu_netconfig6(const struct fnu_ifconfig6 *config);
+int fnu_nettable(struct fnu_netentry *buf, int capacity);
+int fnu_netentries(struct fnu_netentry **table);
 int fnu_netconfig(struct fnu_ifconfig *config);
 int fnu_rtctime(struct fnu_rtctime *t);
 int fnu_gettime(struct fnu_timespec *t, int which);
@@ -133,6 +136,8 @@ int fnu_processes(struct fnu_procinfo **table);
 int fnu_interfaces(struct fnu_ifinfo **table);
 void fnu_table_free(void *table);
 int fnu_addr_parse(const char *text, uint8 addr[4]);
+int fnu_addr6_parse(const char *text, uint8 addr[16]);
+int fnu_resolve6(const char *name, uint8 addr[16], uint32 *scope, int ms);
 int fnu_waitread(int fd, int ms);
 int fnu_resolve(const char *name, uint8 addr[4], int ms);
 

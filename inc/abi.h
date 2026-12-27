@@ -725,6 +725,22 @@ struct fnu_ifconfig {
   uint32 dhcp;
 };
 
+struct fnu_ifconfig6 {
+  char name[16];
+  uint8 address[16], gateway[16], dns_server[16];
+  uint8 prefix, automatic;
+};
+
+#define FNU_NET_TCP 1
+#define FNU_NET_UDP 2
+#define FNU_NET_NEIGHBOR 3
+#define FNU_NET_STATIC6 4
+struct fnu_netentry {
+  struct fnu_network_endpoint local, remote;
+  char interface[16], state[16];
+  uint8 kind, lladdr[6], prefix, router;
+};
+
 // SYS_netinfo
 #define FNU_LINK_UNKNOWN 0
 #define FNU_LINK_DOWN 2
@@ -873,6 +889,7 @@ struct fnu_altstack {
 #define FNU_SOCKET_DATAGRAM 2
 #define FNU_SOCKET_RAW 3 // root's
 #define FNU_PROTO_ICMP 1
+#define FNU_PROTO_ICMPV6 58
 #define FNU_PROTO_TCP 6
 #define FNU_PROTO_UDP 17
 #define FNU_SOCKET_NOWAIT 0x100

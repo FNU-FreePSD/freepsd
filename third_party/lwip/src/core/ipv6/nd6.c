@@ -576,6 +576,12 @@ nd6_input(struct pbuf *p, struct netif *inp)
     u8_t rdnss_server_idx = 0;
 #endif /* LWIP_ND6_RDNSS_MAX_DNS_SERVERS */
 
+#ifdef LWIP_HOOK_IP6_STATIC
+    if (LWIP_HOOK_IP6_STATIC(inp)) {
+      pbuf_free(p);
+      return;
+    }
+#endif
     /* Check that RA header fits in packet. */
     if (p->len < sizeof(struct ra_header)) {
       /* @todo debug message */
@@ -791,14 +797,22 @@ nd6_input(struct pbuf *p, struct netif *inp)
 
             if (htonl(rdnss_opt->lifetime) > 0) {
               /* TODO implement Lifetime > 0 */
+#ifdef LWIP_HOOK_DNS6_SERVER
+              LWIP_HOOK_DNS6_SERVER(inp, rdnss_server_idx++, &rdnss_address);
+#else
               dns_setserver(rdnss_server_idx++, &rdnss_address);
+#endif
             } else {
               /* TODO implement DNS removal in dns.c */
               u8_t s;
               for (s = 0; s < DNS_MAX_SERVERS; s++) {
                 const ip_addr_t *addr = dns_getserver(s);
                 if(ip_addr_eq(addr, &rdnss_address)) {
+#ifdef LWIP_HOOK_DNS6_SERVER
+                  LWIP_HOOK_DNS6_SERVER(inp, s, NULL);
+#else
                   dns_setserver(s, NULL);
+#endif
                 }
               }
             }
@@ -1658,6 +1672,12 @@ nd6_is_prefix_in_netif(const ip6_addr_t *ip6addr, struct netif *netif)
 {
   s8_t i;
 
+#ifdef LWIP_HOOK_IP6_STATIC
+  /* The gateway hook handles both on-link and routed destinations. */
+  if (LWIP_HOOK_IP6_STATIC(netif)) {
+    return 0;
+  }
+#endif
   /* Check to see if the address matches an on-link prefix. */
   for (i = 0; i < LWIP_ND6_NUM_PREFIXES; i++) {
     if ((prefix_list[i].netif == netif) &&

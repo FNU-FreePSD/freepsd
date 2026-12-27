@@ -36,6 +36,7 @@ int __socktype_to_native(int t) {
   switch (t & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
   case SOCK_STREAM: n = FNU_SOCKET_STREAM; break;
   case SOCK_DGRAM: n = FNU_SOCKET_DATAGRAM; break;
+  case SOCK_RAW: n = FNU_SOCKET_RAW; break;
   default: return -1;
   }
   return n | ((t & SOCK_NONBLOCK) ? FNU_SOCKET_NOWAIT : 0) |

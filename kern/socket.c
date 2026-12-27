@@ -64,7 +64,7 @@ int socreate(int domain, int type, int proto, struct socket **out) {
   if (pr == 0)
     return FNU_ERR_NOFAMILY;
   if (type != FNU_SOCKET_STREAM && type != FNU_SOCKET_DATAGRAM &&
-      (type != FNU_SOCKET_RAW || domain != FNU_NET_INET))
+      (type != FNU_SOCKET_RAW || (domain != FNU_NET_INET && domain != FNU_NET_INET6)))
     return FNU_ERR_WRONGTYPE;
   so = soalloc(domain, type, pr);
   so->protocol = proto;
@@ -181,7 +181,8 @@ static int sofile(struct proc *p, struct socket *so, int flags, int *fdp) {
 
 static int protocol_ok(int domain, int type, int protocol) {
   if (type == FNU_SOCKET_RAW)
-    return domain == FNU_NET_INET && protocol == FNU_PROTO_ICMP;
+    return (domain == FNU_NET_INET && protocol == FNU_PROTO_ICMP) ||
+           (domain == FNU_NET_INET6 && protocol == FNU_PROTO_ICMPV6);
   if (protocol == 0)
     return domain == FNU_NET_INET || domain == FNU_NET_INET6;
   return (domain == FNU_NET_INET || domain == FNU_NET_INET6) &&

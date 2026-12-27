@@ -652,3 +652,41 @@ int sys_netconfig(struct proc *p, const register_t *uap, register_t *retval __un
   return net_stack_config(ifp, &config);
 }
 
+
+int sys_netconfig6(struct proc *p, const register_t *uap, register_t *retval __unused) {
+  struct fnu_ifconfig6 config;
+  struct ifnet *ifp;
+
+  if (p->p_p->uid != 0)
+    return FNU_ERR_NOTPERMITTED;
+  if (copyin(p->p_p->pgdir, &config, (uintptr_t)uap[0], sizeof(config)) < 0)
+    return FNU_ERR_FAULT;
+  config.name[sizeof(config.name) - 1] = 0;
+  if ((ifp = ifunit(config.name)) == 0)
+    return FNU_ERR_NODEVICE;
+  return net_stack_config6(ifp, &config);
+}
+
+int sys_nettable(struct proc *p, const register_t *uap, register_t *retval) {
+  struct fnu_netentry *buf = 0;
+  int capacity = (int)uap[1], error = 0, count;
+
+  if (capacity < 0)
+    return FNU_ERR_INVALID;
+  if (capacity > 0) {
+    count = net_stack_table(0, 0);
+    if (capacity > count)
+      capacity = count;
+    if (capacity)
+      buf = malloc((size_t)capacity * sizeof(*buf), M_TEMP, M_WAITOK);
+  }
+  count = net_stack_table(buf, capacity);
+  if (buf) {
+    if (copyout(p->p_p->pgdir, (uintptr_t)uap[0], buf,
+                (size_t)(count < capacity ? count : capacity) * sizeof(*buf)) < 0)
+      error = FNU_ERR_FAULT;
+    free(buf, M_TEMP);
+  }
+  *retval = count;
+  return error;
+}

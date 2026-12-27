@@ -197,6 +197,11 @@ ip6_route(const ip6_addr_t *src, const ip6_addr_t *dest)
     if (!netif_is_up(netif) || !netif_is_link_up(netif)) {
       continue;
     }
+#ifdef LWIP_HOOK_IP6_STATIC
+    if (LWIP_HOOK_IP6_STATIC(netif)) {
+      continue;
+    }
+#endif
     for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
       if (ip6_addr_isvalid(netif_ip6_addr_state(netif, i)) &&
           ip6_addr_net_eq(dest, netif_ip6_addr(netif, i)) &&

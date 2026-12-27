@@ -69,3 +69,9 @@ int fnu_processes(struct fnu_procinfo **table) {
 int fnu_interfaces(struct fnu_ifinfo **table) {
   return whole(interfaces, sizeof(**table), (void **)table);
 }
+
+static int netentries(void *buf, int n) { return fnu_nettable(buf, n); }
+
+int fnu_netentries(struct fnu_netentry **table) {
+  return whole(netentries, sizeof(**table), (void **)table);
+}

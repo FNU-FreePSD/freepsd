@@ -3,7 +3,7 @@
 # does the run. fstorture and sertest want a volume and a line of their own,
 # hibtest a hibernation
 cd /usr/tests || exit 1
-all="alarmtest eventtest exectest faulttest fdtest fnuonly fnuthreads fputest identtest
+all="alarmtest cpptest eventtest exectest faulttest fdtest fnuonly fnuthreads fputest identtest
 inet6test inettest mathtest mmaptest nxtest pipetest psmtest ptytest readytest schedtest sshtest swaptest synctest
 threadtest unixtest unveiltest inittest svctest usertest flocktest cksumtest"
 failed=
