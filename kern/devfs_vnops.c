@@ -44,6 +44,8 @@ static void devfs_load(struct inode *ip) {
   ip->type = dn.type;
   ip->major = dn.major;
   ip->minor = dn.minor;
+  if (ip->type == FNU_TYPE_DISK)
+    mtx_init(&ip->disk_lock, "disk ranges");
   ip->mode = dn.mode;
   ip->uid = dn.uid;
   ip->gid = dn.gid;
@@ -51,9 +53,27 @@ static void devfs_load(struct inode *ip) {
   ip->atime = ip->ctime = ip->birthtime = ip->mtime;
 }
 
+// Positioned I/O can overlap on disjoint sectors. Include partial sectors
+// because an unaligned write may have to read and modify a whole sector.
+struct disk_range {
+  uint64_t first, last;
+  int write;
+  struct disk_range *next;
+};
+
+static int disk_conflict(struct inode *ip, const struct disk_range *range) {
+  for (struct disk_range *p = ip->disk_active; p != 0; p = p->next)
+    if ((p->write || range->write) && range->first <= p->last &&
+        p->first <= range->last)
+      return 1;
+  return 0;
+}
+
 static int disk_io(struct inode *ip, struct uio *uio) {
   struct blockdev whole;
+  struct disk_range range, **pp;
   size_t n = uio->uio_resid;
+  int positioned = curproc != 0 && (curproc->ioflag & PIO_POSITIONED);
   int r;
 
   whole.device = makedev((uint)ip->major, (uint)ip->minor);
@@ -61,8 +81,39 @@ static int disk_io(struct inode *ip, struct uio *uio) {
   whole.sector_count = blockdev_device_size(whole.device);
   if (whole.sector_count == 0)
     return uio->uio_rw == UIO_READ ? -FNU_ERR_IO : -FNU_ERR_NODEVICE;
-  r = uio->uio_rw == UIO_READ ? blockdev_read_uio(&whole, uio)
-                              : blockdev_write_uio(&whole, uio);
+  if (n == 0)
+    return 0;
+  if (uio->uio_offset + n < uio->uio_offset)
+    return -FNU_ERR_IO;
+
+  range.first = uio->uio_offset / FNU_BLOCKDEV_SECTOR_SIZE;
+  range.last = (uio->uio_offset + n - 1) / FNU_BLOCKDEV_SECTOR_SIZE;
+  range.write = uio->uio_rw == UIO_WRITE;
+  if (range.last >= whole.sector_count)
+    return -FNU_ERR_IO;
+
+  // Keep the inode locked while waiting, so a shared file offset stays
+  // stable. An active request drops its reservation before relocking it.
+  mtx_enter(&ip->disk_lock);
+  while (disk_conflict(ip, &range))
+    msleep(&ip->disk_active, &ip->disk_lock, PRIBIO, "diskio", 0);
+  if (positioned) {
+    range.next = ip->disk_active;
+    ip->disk_active = &range;
+  }
+  mtx_leave(&ip->disk_lock);
+  if (positioned)
+    iunlock(ip);
+  r = range.write ? blockdev_write_uio(&whole, uio) : blockdev_read_uio(&whole, uio);
+  if (positioned) {
+    mtx_enter(&ip->disk_lock);
+    for (pp = &ip->disk_active; *pp != &range; pp = &(*pp)->next)
+      ;
+    *pp = range.next;
+    wakeup(&ip->disk_active);
+    mtx_leave(&ip->disk_lock);
+    ilock(ip);
+  }
   return r == 0 ? (int)n : -FNU_ERR_IO;
 }
 

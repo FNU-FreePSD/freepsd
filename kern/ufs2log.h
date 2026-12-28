@@ -33,7 +33,7 @@ struct ulog;
 
 int ulog_replay(const struct ulog_place *at, uint32_t **orphans, uint *norphans);
 struct ulog *ulog_open(const struct ulog_place *at);
-void ulog_close(struct ulog *l);
+int ulog_close(struct ulog *l);
 void ulog_abandon(struct ulog *l);
 struct bpinlist *ulog_pins(struct ulog *l);
 int ulog_revoke(struct ulog *l, uint64_t sector, uint bytes);

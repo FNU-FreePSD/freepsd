@@ -584,9 +584,10 @@ int usbd_bulk_transfer(struct usb_pipe *pipe, void *data, int len, int ms) {
 // DEVICES
 
 static struct usb_device *device_alloc(void) {
-  struct usb_device *dev = malloc(sizeof(*dev), M_DEVBUF, M_WAITOK | M_ZERO);
+  struct usb_device *dev = malloc(sizeof(*dev), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
 
-  dev->in_use = 1;
+  if (dev != 0)
+    dev->in_use = 1;
   return dev;
 }
 
@@ -619,10 +620,14 @@ static int try_drivers(struct usb_attach_arg *uaa) {
   }
   if (best == 0)
     return 0;
-  uaa->softc = 0;
-  if (best->attach(uaa) < 0)
+  a = malloc(sizeof(*a), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (a == 0)
     return 0;
-  a = malloc(sizeof(*a), M_DEVBUF, M_WAITOK | M_ZERO);
+  uaa->softc = 0;
+  if (best->attach(uaa) < 0) {
+    free(a, M_DEVBUF);
+    return 0;
+  }
   a->driver = best;
   a->softc = uaa->softc;
   a->iface = uaa->iface;
@@ -679,7 +684,8 @@ int usbd_new_device(struct usb_bus *bus, struct usb_device *parent, int depth,
 
   if (bus == 0 || depth >= USB_MAX_DEPTH)
     return -1;
-  dev = device_alloc();
+  if ((dev = device_alloc()) == 0)
+    return -1;
 
   dev->bus = bus;
   dev->parent = parent;
@@ -766,10 +772,12 @@ fail:
 int usbd_hub_ports(struct usb_device *dev, int nports) {
   if (nports <= 0 || nports > USB_MAX_PORTS)
     return -1;
-  if (dev->child != 0)
-    free(dev->child, M_DEVBUF);
-  dev->child = malloc((size_t)nports * sizeof(*dev->child), M_DEVBUF,
-                      M_WAITOK | M_ZERO);
+  struct usb_device **child = malloc((size_t)nports * sizeof(*child), M_DEVBUF,
+                                     M_WAITOK | M_CANFAIL | M_ZERO);
+  if (child == 0)
+    return -1;
+  free(dev->child, M_DEVBUF);
+  dev->child = child;
   dev->nports = nports;
   return 0;
 }

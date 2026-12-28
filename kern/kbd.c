@@ -708,7 +708,9 @@ int kbd_ioctl_user(uint64_t cmd, uint64_t arg) {
   default:
     return FNU_ERR_BADREQUEST;
   }
-  u = malloc(sizeof(*u), M_TEMP, M_WAITOK | M_ZERO);
+  u = malloc(sizeof(*u), M_TEMP, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (u == 0)
+    return FNU_ERR_NOMEMORY;
   if ((cmd & IOC_DIRMASK) == IOC_VOID && IOCPARM_LEN(cmd) == sizeof(int))
     u->ints[0] = (int)arg;
   else if (((cmd & IOC_IN) || !ask) &&

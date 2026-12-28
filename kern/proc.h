@@ -77,6 +77,7 @@ struct context {
 
 #define PIO_NOREUSE 0x1
 #define PIO_SYNC 0x2
+#define PIO_POSITIONED 0x4
 
 #define PID_MAX 99999
 #define THREAD_PID_OFFSET 100000 // tids are not pids

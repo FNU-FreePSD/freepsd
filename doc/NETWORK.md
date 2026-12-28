@@ -25,9 +25,13 @@ Legacy VirtIO PCI (`0x1af4:0x1000`). QEMU: `-device virtio-net-pci`.
 
 ## lwIP glue
 
-`kern/net/lwip/lwip.c` connects lwIP to the kernel. lwIP is built `NO_SYS`,
-so every call into it (interrupts, timers, sockets) takes one spinlock,
-`netlock`, much like `splnet`. Loopback frames go through a netisr thread.
+`kern/net/lwip/lwip.c` connects lwIP to the kernel. With `NO_SYS`, the
+spinlock `netlock` protects shared protocol state and timers. UDP senders
+allocate and fill private packets before taking it. A single-use UDP packet
+can pass through loopback to the receiver without a second payload copy.
+Each datagram socket protects its own receive queue. Borrowed, shared or
+chained input is copied, and a peek keeps a reference until the reader
+finishes.
 
 Each TCP connection has a receive ring. The window shrinks when the reader
 stops reading. Buffers start at `net.inet.tcp.recvspace` (64 KB) and

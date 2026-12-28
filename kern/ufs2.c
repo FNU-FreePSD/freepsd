@@ -1,6 +1,7 @@
 // UFS2
 #include "defs.h"
 #include "malloc.h"
+#include "memlayout.h"
 #include "mutex.h"
 #include "sleeplock.h"
 #include "proc.h"
@@ -45,8 +46,13 @@ struct ufs2_mount {
   int used;
   uint id;
   struct sleeplock lock;
+  struct mutex txlock;
+  int active;
+  int readers;
+  int want;
   int rw;
   int fmod;
+  int io_error;
   int64_t mounted_time; // fs_time as found
   uint dev;
   struct blockdev device;
@@ -65,9 +71,6 @@ struct ufs2_mount {
 
   struct ulog *log;
   uint log_ino;
-  struct mutex txlock;
-  int active;
-  int want;
   volatile int txdirty;
   uchar **pending;
   uint npending;           // groups with some
@@ -184,7 +187,7 @@ static int block_move(struct ufs2_mount *m, uint64_t at, void *buf, uint length,
       bp = bgetblk_size(m->device.device, m->device.first_lba + lba, unit);
     else
       bp = bread_size(m->device.device, m->device.first_lba + lba, unit);
-    if (bp->flags & B_ERROR) {
+    if (bp == 0 || (bp->flags & B_ERROR)) {
       brelse(bp);
       return -1;
     }
@@ -193,7 +196,8 @@ static int block_move(struct ufs2_mount *m, uint64_t at, void *buf, uint length,
       if (age && n == unit)
         bp->flags |= B_AGE;
       meta_pin(m, bp);
-      bdwrite(bp);
+      if (bdwrite(bp) < 0)
+        return -1;
     } else {
       memmove(p, bp->data + off, n);
       if (age && n == unit)
@@ -220,7 +224,7 @@ static struct buf *data_buf(struct ufs2_mount *m, uint ino, uint64_t lbn,
     bp = bgetblk_file(m->device.device, owner, lbn, lba, size);
   else
     bp = bread_file(m->device.device, owner, lbn, lba, size);
-  if (bp->flags & B_ERROR) {
+  if (bp == 0 || (bp->flags & B_ERROR)) {
     brelse(bp);
     return 0;
   }
@@ -646,7 +650,12 @@ static int blkfree(struct ufs2_mount *m, uint64_t bno, uint size, int revoke) {
   n = numfrags(m, size);
   if ((map = m->pending[cgx]) == 0) {
     map = m->pending[cgx] =
-        malloc((m->fpg + NBBY - 1) / NBBY, M_UFS, M_WAITOK | M_ZERO);
+        malloc((m->fpg + NBBY - 1) / NBBY, M_UFS, M_WAITOK | M_CANFAIL | M_ZERO);
+    if (map == 0) {
+      m->io_error = 1;
+      needs_fsck(m);
+      return -1;
+    }
     m->npending++;
   }
   for (i = 0; i < n; i++) {
@@ -657,8 +666,11 @@ static int blkfree(struct ufs2_mount *m, uint64_t bno, uint size, int revoke) {
     }
     set_bit(map, first + i);
   }
-  if (revoke)
-    ulog_revoke(m->log, bno * (m->fsize / DEV_BSIZE), size);
+  if (revoke && ulog_revoke(m->log, bno * (m->fsize / DEV_BSIZE), size) < 0) {
+    m->io_error = 1;
+    needs_fsck(m);
+    return -1;
+  }
   m->txdirty = 1;
   return 0;
 }
@@ -745,8 +757,7 @@ static int data_regrow(struct ufs2_mount *m, uint ino, uint64_t lbn,
   memset(bp->data + osize, 0, nsize - osize);
   if (meta)
     meta_pin(m, bp);
-  bdwrite(bp);
-  return 0;
+  return bdwrite(bp);
 }
 
 static uint64_t realloccg(struct ufs2_mount *m, uint ino, uint64_t lbn,
@@ -961,7 +972,7 @@ static int inode_write(struct ufs2_mount *m, uint ino,
   dinode_pack(m, ip, raw);
   if (ip->nlink == 0 && ip->mode != 0)
     orphan_mark(m, ino, 1);
-  return dinode_write(m, ino, raw);
+  return m->io_error ? -1 : dinode_write(m, ino, raw);
 }
 
 static void stamp(struct ufs2_inode *ip, int access, int update, int change) {
@@ -1465,7 +1476,8 @@ static int write_bytes(struct ufs2_mount *m, uint ino, struct ufs2_inode *ip,
       bp->flags |= B_AGE;
     if (meta)
       meta_pin(m, bp);
-    bdwrite(bp);
+    if (bdwrite(bp) < 0)
+      return -FNU_ERR_IO;
     if (offset + n > ip->size)
       ip->size = offset + n;
     src += n;
@@ -1554,7 +1566,8 @@ static int write_bytes_uio(struct ufs2_mount *m, uint ino,
     }
     if (off + n == bs || offset + n >= ip->size)
       bp->flags |= B_AGE;
-    bdwrite(bp);
+    if (bdwrite(bp) < 0)
+      return -FNU_ERR_IO;
     if (offset + n > ip->size)
       ip->size = offset + n;
     offset += n;
@@ -1669,7 +1682,8 @@ static int truncate_once(struct ufs2_mount *m, uint ino, struct ufs2_inode *ip,
       }
       if (is_meta(ip))
         meta_pin(m, bp);
-      bdwrite(bp);
+      if (bdwrite(bp) < 0)
+        return -FNU_ERR_IO;
     }
   }
   lastblock = (int64_t)lblkno(m, length + m->bsize - 1) - 1;
@@ -1996,12 +2010,18 @@ static int sb_check(struct ufs2_mount *m) {
 }
 
 static void mount_release(struct ufs2_mount *m) {
-  struct sleeplock lock = m->lock;
-  struct mutex txlock = m->txlock;
-  uint id = m->id, i;
+  uint i;
 
-  if (m->used) {
+  // The mount lock stops new reads. Existing readers only need txlock to leave.
+  mtx_enter(&m->txlock);
+  while (m->readers != 0)
+    msleep(&m->readers, &m->txlock, PRIBIO, "ufs2read", 0);
+  mtx_leave(&m->txlock);
+  if (m->used && !m->io_error)
     bio_flush_device(m->dev);
+  if (m->log != 0)
+    ulog_abandon(m->log);
+  if (m->used) {
     bio_forget_mount(m->dev, m->id);
   }
   if (m->overlay != 0) {
@@ -2023,10 +2043,9 @@ static void mount_release(struct ufs2_mount *m) {
     free(m->pending, M_UFS);
   if (m->orph != 0)
     free(m->orph, M_UFS);
-  memset(m, 0, sizeof(*m));
-  m->lock = lock;
-  m->txlock = txlock;
-  m->id = id;
+  // Preserve the synchronization objects and any waiters across reattach.
+  memset(&m->rw, 0, sizeof(*m) - __builtin_offsetof(struct ufs2_mount, rw));
+  m->used = 0;
   m->cgx = -1;
 }
 
@@ -2108,8 +2127,8 @@ static uint64_t tx_limit(struct ufs2_mount *m) {
 static void log_fail(struct ufs2_mount *m) {
   printf("UFS2: the log of %s cannot be written; it will need fsck\n",
           (char *)SB(m, fsmnt));
-  ulog_abandon(m->log);
-  m->log = 0;
+  // Keep the uncommitted metadata pinned until the volume is released.
+  m->io_error = 1;
   needs_fsck(m);
 }
 
@@ -2126,25 +2145,33 @@ static void commit_locked(struct ufs2_mount *m) {
   m->txdirty = 0;
 }
 
-static void tx_commit(struct ufs2_mount *m) {
+static int tx_commit(struct ufs2_mount *m) {
+  int error;
+
   mtx_enter(&m->txlock);
   m->want++;
   while (m->active > 0)
     msleep(&m->active, &m->txlock, PRIBIO, "ufs2cmt", 0);
   mtx_leave(&m->txlock);
   acquiresleep(&m->lock);
-  if (m->used && m->rw && m->log != 0) {
-    commit_locked(m);
-  } else {
-    if (m->used && m->rw)
+  error = !m->used || m->io_error ? -1 : 0;
+  if (error == 0 && m->rw) {
+    if (m->log != 0) {
+      commit_locked(m);
+      if (m->io_error)
+        error = -1;
+    } else {
       frees_apply(m);
-    m->txdirty = 0;
+      error = sync_locked(m);
+      m->txdirty = 0;
+    }
   }
   releasesleep(&m->lock);
   mtx_enter(&m->txlock);
   if (--m->want == 0)
     wakeup(&m->want);
   mtx_leave(&m->txlock);
+  return error;
 }
 
 static void tx_enter(struct ufs2_mount *m) {
@@ -2187,10 +2214,10 @@ static int tx_restart(struct ufs2_mount *m) {
 
   releasesleep(&m->lock);
   tx_leave(m);
-  tx_commit(m);
+  int error = tx_commit(m);
   tx_enter(m);
   acquiresleep(&m->lock);
-  return m->used && m->dev == dev ? 0 : -1;
+  return !error && m->used && m->dev == dev ? 0 : -1;
 }
 
 // nameless and still open
@@ -2208,8 +2235,13 @@ static void orphan_mark(struct ufs2_mount *m, uint ino, int on) {
   } else {
     if (m->norph == m->orphcap) {
       uint cap = m->orphcap == 0 ? 16 : m->orphcap * 2;
-      uint32_t *n = malloc(cap * sizeof(*n), M_UFS, M_WAITOK);
+      uint32_t *n = malloc(cap * sizeof(*n), M_UFS, M_WAITOK | M_CANFAIL);
 
+      if (n == 0) {
+        m->io_error = 1;
+        needs_fsck(m);
+        return;
+      }
       if (m->norph > 0)
         memmove(n, m->orph, m->norph * sizeof(*n));
       if (m->orph != 0)
@@ -2243,9 +2275,11 @@ static int log_map(struct ufs2_mount *m, uint ino, struct ufs2_inode *ip,
   struct ulog_extent *ext;
   uint n = 0;
 
-  if (nblk == 0)
+  if (nblk == 0 || nblk > KHEAP_SIZE / sizeof(*ext))
     return -1;
-  ext = malloc(nblk * sizeof(*ext), M_UFS, M_WAITOK);
+  ext = malloc(nblk * sizeof(*ext), M_UFS, UFS_MEM);
+  if (ext == 0)
+    return -1;
   for (lbn = 0; lbn < nblk; lbn++) {
     uint64_t sector;
 
@@ -2337,7 +2371,7 @@ static struct ufs2_mount *lock_mount_tx(const struct ufs2_volume *volume) {
     return 0;
   tx_enter(m);
   acquiresleep(&m->lock);
-  if (!m->used || m->dev != volume->device.device) {
+  if (!m->used || m->dev != volume->device.device || m->io_error) {
     releasesleep(&m->lock);
     tx_leave(m);
     return 0;
@@ -2539,19 +2573,24 @@ int ufs2_mount_rw(const struct ufs2_volume *volume, const char *on) {
   }
   if (!memory && (found || log_create(m, &at) == 0)) {
     at.mtime = rd64(SB(m, mtime));
-    if (cg_flush(m) == 0 && (!m->fmod || sb_write(m) == 0)) {
-      bio_flush_device(m->dev);
-      blockdev_flush(m->dev);
-      m->pending = malloc(m->ncg * sizeof(*m->pending), M_UFS, M_WAITOK | M_ZERO);
-      m->log = ulog_open(&at);
+    if (cg_flush(m) == 0 && (!m->fmod || sb_write(m) == 0) &&
+        bio_sync_device(m->dev) == 0) {
+      m->pending = malloc(m->ncg * sizeof(*m->pending), M_UFS, UFS_MEM | M_ZERO);
+      if (m->pending != 0)
+        m->log = ulog_open(&at);
     }
-    if (m->log == 0)
+    if (m->log == 0) {
       printf("UFS2: %s keeps no log\n", on);
+      free(m->pending, M_UFS);
+      m->pending = 0;
+      m->rw = 0;
+      r = -1;
+    }
     free(at.ext, M_UFS);
   }
 out:
   releasesleep(&m->lock);
-  for (i = 0; i < norphans; i++)
+  for (i = 0; r == 0 && i < norphans; i++)
     orphan_reap(volume, orphans[i]);
   if (orphans != 0)
     free(orphans, M_UFS);
@@ -2591,8 +2630,8 @@ int ufs2_downgrade(const struct ufs2_volume *volume) {
   uint32_t flags;
   int r = -1, i;
 
-  if (m != 0 && m->log != 0)
-    tx_commit(m);
+  if (m == 0 || tx_commit(m) < 0)
+    return -1;
   if ((m = lock_mount(volume)) == 0)
     return -1;
   if (mount_of(volume) == 0)
@@ -2604,14 +2643,20 @@ int ufs2_downgrade(const struct ufs2_volume *volume) {
   if (m->norph > 0)
     goto out;
   if (m->log != 0) {
-    bio_flush_device(m->dev);
-    blockdev_flush(m->dev);
-    ulog_close(m->log);
+    if (bio_sync_device(m->dev) < 0)
+      goto out;
+    r = ulog_close(m->log);
     m->log = 0;
+    if (r < 0) {
+      m->io_error = 1;
+      goto out;
+    }
+    r = -1;
   }
   if (sync_locked(m) < 0)
     goto out;
-  bio_flush_device(m->dev);
+  if (bio_sync_device(m->dev) < 0)
+    goto out;
   flags = rd32(SB(m, flags)) & ~UFS2_FS_UNCLEAN;
   wr32(SB(m, flags), flags);
   m->sb[UFS2_SB_clean] = (flags & UFS2_FS_NEEDSFSCK) ? 0 : 1;
@@ -2619,8 +2664,8 @@ int ufs2_downgrade(const struct ufs2_volume *volume) {
   sb_touch(m);
   if (sb_write(m) < 0)
     goto out;
-  bio_flush_device(m->dev);
-  blockdev_flush(m->dev);
+  if (bio_sync_device(m->dev) < 0)
+    goto out;
   for (i = 0; m->pending != 0 && i < (int)m->ncg; i++)
     if (m->pending[i] != 0)
       free(m->pending[i], M_UFS);
@@ -2635,49 +2680,45 @@ out:
   return r;
 }
 
-void ufs2_sync(const struct ufs2_volume *volume) {
+int ufs2_sync(const struct ufs2_volume *volume) {
   struct ufs2_mount *m = mount_of(volume);
 
-  if (m != 0 && m->log != 0) {
-    tx_commit(m);
-    return;
-  }
-  if ((m = lock_mount(volume)) == 0)
-    return;
-  sync_locked(m);
-  releasesleep(&m->lock);
+  return m != 0 ? tx_commit(m) : -1;
 }
 
-void ufs2_unmount(const struct ufs2_volume *volume) {
+int ufs2_unmount(const struct ufs2_volume *volume) {
   struct ufs2_mount *m = mount_of(volume);
-  int keep = 0;
+  int keep = 0, error;
 
-  if (m != 0 && m->log != 0)
-    tx_commit(m);
+  if (m == 0)
+    return -1;
+  error = tx_commit(m);
   if ((m = lock_mount(volume)) == 0)
-    return;
-  if (m->rw && m->log != 0) {
-    bio_flush_device(m->dev);
-    blockdev_flush(m->dev);
-    keep = m->norph > 0;
+    return -1;
+  if (error == 0 && m->rw && m->log != 0) {
+    if (bio_sync_device(m->dev) < 0)
+      error = -1;
+    keep = error != 0 || m->norph > 0;
     if (keep)
       ulog_abandon(m->log);
-    else
-      ulog_close(m->log);
+    else if (ulog_close(m->log) < 0)
+      error = -1;
     m->log = 0;
   }
-  if (m->rw && sync_locked(m) == 0) {
+  if (error == 0 && m->rw && (sync_locked(m) < 0 || bio_sync_device(m->dev) < 0))
+    error = -1;
+  if (error == 0 && m->rw) {
     uint32_t flags = rd32(SB(m, flags));
-    bio_flush_device(m->dev);
     if (!keep)
       flags &= ~UFS2_FS_UNCLEAN;
     wr32(SB(m, flags), flags);
     m->sb[UFS2_SB_clean] = (flags & UFS2_FS_NEEDSFSCK) || keep ? 0 : 1;
     sb_touch(m);
-    if (sb_write(m) == 0)
-      bio_flush_device(m->dev);
-    blockdev_flush(m->dev);
+    if (sb_write(m) < 0 || bio_sync_device(m->dev) < 0)
+      error = -1;
   }
+  if (error < 0)
+    m->io_error = 1;
   releasesleep(&m->lock);
   acquiresleep(&ufs2_lock);
   acquiresleep(&m->lock);
@@ -2685,6 +2726,7 @@ void ufs2_unmount(const struct ufs2_volume *volume) {
     mount_release(m);
   releasesleep(&m->lock);
   releasesleep(&ufs2_lock);
+  return error;
 }
 
 void ufs2_begin(const struct ufs2_volume *volume) {
@@ -2790,12 +2832,22 @@ int ufs2_read_uio(const struct ufs2_volume *volume, uint inode_number,
     return -1;
   if ((m = lock_mount(volume)) == 0)
     return -1;
-  if (mount_of(volume) != 0)
-    r = inline_link(m, inode)
-            ? -1
-            : read_bytes_uio(m, inode_number, inode, uio->uio_offset, uio,
-                             (uint)uio->uio_resid);
+  if (inline_link(m, inode)) {
+    releasesleep(&m->lock);
+    return -1;
+  }
+  // The caller holds the inode lock. Only the mount geometry and the
+  // inode's own block map are needed during the transfer.
+  mtx_enter(&m->txlock);
+  m->readers++;
+  mtx_leave(&m->txlock);
   releasesleep(&m->lock);
+  r = read_bytes_uio(m, inode_number, inode, uio->uio_offset, uio,
+                     (uint)uio->uio_resid);
+  mtx_enter(&m->txlock);
+  if (--m->readers == 0)
+    wakeup(&m->readers);
+  mtx_leave(&m->txlock);
   return r;
 }
 
@@ -2809,7 +2861,7 @@ int ufs2_write_uio(const struct ufs2_volume *volume, uint inode_number,
   if (inode == 0)
     return -FNU_ERR_INVALID;
   if ((m = lock_mount_tx(volume)) == 0)
-    return -FNU_ERR_NODEVICE;
+    return mount_of(volume) != 0 ? -FNU_ERR_IO : -FNU_ERR_NODEVICE;
   if (inode_number == m->log_ino)
     r = -FNU_ERR_NOTPERMITTED;
   else if (mount_of(volume) != 0 && !inline_link(m, inode)) {

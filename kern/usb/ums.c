@@ -208,13 +208,24 @@ static int ums_attach(struct usb_attach_arg *uaa) {
   int bootiface =
       uaa->subclass == USUBCLASS_BOOT && uaa->proto == UPROTO_BOOT_MOUSE;
 
-  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc == 0)
+    return -1;
   sc->unit = alloc_unr(&ums_units);
+  if (sc->unit < 0) {
+    free(sc, M_DEVBUF);
+    return -1;
+  }
   snprintf(sc->name, sizeof(sc->name), "ums%d", sc->unit);
   sc->boot = 1;
   sc->dev = dev;
   sc->iface = uaa->iface;
   sc->wsunit = wsmouse_new();
+  if (sc->wsunit < 0) {
+    free_unr(&ums_units, sc->unit);
+    free(sc, M_DEVBUF);
+    return -1;
+  }
 
   for (i = 0; i < USB_MAX_INTERFACES; i++) {
     const struct usb_interface_descriptor *id = usbd_find_iface(dev, i);

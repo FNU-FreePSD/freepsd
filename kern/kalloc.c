@@ -4,6 +4,7 @@
 #include "memlayout.h"
 #include "mmu.h"
 #include "mutex.h"
+#include "uvm.h"
 #include "x86.h"
 
 #define SIZE_2M 0x200000ULL
@@ -569,14 +570,13 @@ static char *detach(struct freepage **list) {
 int page_reserve_daemon = 4, page_reserve_kernel = 8;
 struct proc *page_daemon;
 
-static char *page_take(int user) {
+static char *page_take(int reserve) {
   int guard = page_daemon != 0 && curproc != page_daemon;
   char *p;
 
   if (page_pool.locked)
     mtx_enter(&page_pool.lock);
-  if (guard && page_pool.free_pages <=
-      (user ? page_reserve_kernel : page_reserve_daemon)) {
+  if (guard && page_pool.free_pages <= reserve) {
     if (page_pool.locked)
       mtx_leave(&page_pool.lock);
     return 0;
@@ -589,9 +589,18 @@ static char *page_take(int user) {
   return p;
 }
 
-char *page_alloc(void) { return page_take(0); }
+char *page_alloc(void) { return page_take(page_reserve_daemon); }
 
-char *page_alloc_user(void) { return page_take(1); }
+char *page_alloc_user(void) { return page_take(page_reserve_kernel); }
+
+// Wired allocations cannot be reclaimed by the page daemon. Stop admitting
+// them at the VM low watermark so faults and cleanup can still make progress.
+char *page_alloc_optional(void) {
+  int min, target;
+
+  pageout_targets(&min, &target);
+  return page_take(min > page_reserve_kernel ? min : page_reserve_kernel);
+}
 
 /* HIBERNATE */
 /* Mark a bit for every free page in the list that lies in [0, pages). */

@@ -38,12 +38,91 @@ bios_getkey:
 	xorb	%ah, %ah
 	int	$0x16
 	movzbl	%al, %ebx
+	testb	%al, %al
+	jnz	1f
+	cmpb	$0x48, %ah
+	jne	2f
+	movl	$256, %ebx
+	jmp	1f
+2:	cmpb	$0x50, %ah
+	jne	1f
+	movl	$257, %ebx
 1:
 	calll	real_to_prot
 	.code32
 
 	movl	%ebx, %eax
 	LEAVE
+
+// Use teletype output to keep firmware serial redirection working.
+// AH=09 sets the attribute without advancing the cursor, then AH=0e
+// prints the same character and advances it.
+	.globl	bios_draw
+bios_draw:
+	ENTER
+	movl	8(%ebp), %edx
+	movb	12(%ebp), %dh
+	movl	16(%ebp), %ebx
+	movl	20(%ebp), %edi
+	movl	24(%ebp), %ecx
+	call	prot_to_real
+	.code16
+	pushw	%ds
+	movw	%di, %si
+	andw	$15, %si
+	shrl	$4, %edi
+	movw	%ds, %ax
+	addw	%di, %ax
+	movw	%ax, %ds
+	movw	$0x0200, %ax
+	int	$0x10
+	cld
+1:	lodsb
+	pushw	%cx
+	movw	$1, %cx
+	movb	$0x09, %ah
+	pushw	%ax
+	int	$0x10
+	popw	%ax
+	movb	$0x0e, %ah
+	int	$0x10
+	popw	%cx
+	loop	1b
+	popw	%ds
+	calll	real_to_prot
+	.code32
+	LEAVE
+
+	.globl	bios_clear
+bios_clear:
+	ENTER
+	call	prot_to_real
+	.code16
+	movw	$0x0700, %bx
+	xorw	%cx, %cx
+	pushw	%ds
+	xorw	%ax, %ax
+	movw	%ax, %ds
+	movb	0x484, %dh
+	movb	0x44a, %dl
+	popw	%ds
+	movw	$0x0600, %ax
+	decb	%dl
+	int	$0x10
+	movw	$0x0200, %ax
+	xorw	%bx, %bx
+	xorw	%dx, %dx
+	int	$0x10
+	calll	real_to_prot
+	.code32
+	LEAVE
+
+	.globl	bios_reboot
+bios_reboot:
+	call	prot_to_real
+	.code16
+	ljmp	$0xffff, $0
+	.code32
 
 // void bios_wait(int us) - int 15h 86h
 	.globl	bios_wait

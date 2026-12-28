@@ -73,7 +73,9 @@ int sys_sendsyslog(struct proc *p, const register_t *uap, register_t *retval __u
     return FNU_ERR_INVALID;
   if (len > FNU_LOG_MAXLINE)
     len = FNU_LOG_MAXLINE;
-  line = malloc(len + 1, M_TEMP, M_WAITOK);
+  line = malloc(len + 1, M_TEMP, M_WAITOK | M_CANFAIL);
+  if (line == 0)
+    return FNU_ERR_NOMEMORY;
   if (copyin(p->p_p->pgdir, line, (uintptr_t)addr, (size_t)len) < 0) {
     free(line, M_TEMP);
     return FNU_ERR_FAULT;
@@ -216,7 +218,7 @@ static int klog_read(struct inode *ip __unused, struct uio *uio) {
   while (klog.rptr == mb->written)
     if ((error = tsleep(&klog, PSOCK | PCATCH, "klog", 0)) != 0)
       return -error;
-  if ((buf = page_alloc()) == 0)
+  if ((buf = page_alloc_optional()) == 0)
     return -FNU_ERR_NOMEMORY;
   locking = log_enter();
   oldest = mb->written > MSGBUF_SIZE ? mb->written - MSGBUF_SIZE : 0;

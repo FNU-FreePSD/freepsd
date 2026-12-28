@@ -297,7 +297,39 @@ static int efi_getkey(void) {
 
   if (ST->con_in->read_key_stroke(ST->con_in, &k) != EFI_SUCCESS)
     return -1;
-  return k.unicode != 0 ? (int)k.unicode : -1;
+  if (k.unicode != 0)
+    return (int)k.unicode;
+  if (k.scan == 1 || k.scan == 2)
+    return k.scan == 1 ? BOOT_UP : BOOT_DOWN;
+  return k.scan == 23 ? 27 : 0;
+}
+
+static void efi_clear(void) {
+  struct efi_text_output *out = ST->con_out;
+
+  out->set_attribute(out, 7);
+  out->clear_screen(out);
+}
+
+static void efi_draw(uint x, uint y, uint color, const char *text, uint length) {
+  struct efi_text_output *out = ST->con_out;
+  efi_char line[128];
+  uint i;
+
+  if (length >= sizeof(line) / sizeof(line[0]))
+    return;
+  for (i = 0; i < length; i++)
+    line[i] = (uint8)text[i];
+  line[i] = 0;
+  out->set_cursor_position(out, x, y);
+  out->set_attribute(out, color);
+  out->output_string(out, line);
+  out->set_attribute(out, 7);
+}
+
+static void efi_reboot(void) {
+  if (ST->runtime_services != 0)
+    ST->runtime_services->reset_system(0, EFI_SUCCESS, 0, 0);
 }
 
 static void efi_nap(void) { BS->stall(100000); }
@@ -500,13 +532,26 @@ efi_status EFIAPI efi_main(efi_handle image, struct efi_system_table *st) {
   }
   if (file_bootdisk(&disk) == 0 && root_env(&disk, &env) == 0)
     disk_root = 1;
-  if (st->con_in != 0)
-    autoboot(&env, efi_getkey, efi_nap);
+  if (st->con_in != 0 && st->con_out != 0) {
+    struct efi_text_output *out = st->con_out;
+    struct boot_console console = {
+        .key = efi_getkey, .nap = efi_nap, .clear = efi_clear,
+        .draw = efi_draw, .reboot = efi_reboot,
+    };
+    efi_uintn cols, rows;
+
+    if (out->mode != 0 && out->mode->mode >= 0 &&
+        out->query_mode(out, out->mode->mode, &cols, &rows) == EFI_SUCCESS) {
+      console.cols = (uint)cols;
+      console.rows = (uint)rows;
+    }
+    autoboot(&env, &console, disk_root);
+  }
 
   if (file_mount() < 0)
     panic("cannot open the volume this loader came from");
 
-  entry = load_kernel(!disk_root || env_true(&env, "ramdisk_load"));
+  entry = load_kernel(!disk_root || env_true(&env, "boot_ramdisk") || env_true(&env, "ramdisk_load"));
   if (place.stage != place.dest) {
     mapsize = 0;
     BS->get_memory_map(&mapsize, 0, &key, &descsize, &descver);

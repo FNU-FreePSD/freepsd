@@ -74,6 +74,10 @@
 
 #include "netif/ethernet.h"
 
+#ifdef LWIP_HOOK_FILENAME
+#include LWIP_HOOK_FILENAME
+#endif
+
 #if LWIP_AUTOIP
 #include "lwip/autoip.h"
 #endif /* LWIP_AUTOIP */
@@ -1144,8 +1148,16 @@ netif_loop_output(struct netif *netif, struct pbuf *p)
   LWIP_ASSERT("netif_loop_output: invalid netif", netif != NULL);
   LWIP_ASSERT("netif_loop_output: invalid pbuf", p != NULL);
 
-  /* Allocate a new pbuf */
-  r = pbuf_alloc(PBUF_LINK, p->tot_len, PBUF_RAM);
+  /* A port may lend a private, single-use packet to the loopback queue. */
+#ifdef LWIP_HOOK_LOOPBACK_REUSE
+  if (LWIP_HOOK_LOOPBACK_REUSE(p)) {
+    r = p;
+    pbuf_ref(r);
+  } else
+#endif
+  {
+    r = pbuf_alloc(PBUF_LINK, p->tot_len, PBUF_RAM);
+  }
   if (r == NULL) {
     LINK_STATS_INC(link.memerr);
     LINK_STATS_INC(link.drop);
@@ -1167,7 +1179,7 @@ netif_loop_output(struct netif *netif, struct pbuf *p)
 #endif /* LWIP_LOOPBACK_MAX_PBUFS */
 
   /* Copy the whole pbuf queue p into the single pbuf r */
-  if ((err = pbuf_copy(r, p)) != ERR_OK) {
+  if (r != p && (err = pbuf_copy(r, p)) != ERR_OK) {
     pbuf_free(r);
     LINK_STATS_INC(link.memerr);
     LINK_STATS_INC(link.drop);

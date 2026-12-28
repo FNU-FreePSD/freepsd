@@ -8,11 +8,14 @@
 
 struct dgram_sock;
 struct tcp_sock;
+struct uio;
 struct dgram {
   struct dgram *next;
   uint len;
   struct fnu_network_endpoint peer;
-  char data[];
+  uint refs;
+  struct pbuf *packet;
+  const void *data;
 };
 int proninx_dgram_open(struct dgram_sock **, int family);
 int proninx_dgram_raw_open(struct dgram_sock **, int protocol);
@@ -21,7 +24,7 @@ int64_t proninx_tcp_avail(struct tcp_sock *t, int write, int *eof);
 int proninx_dgram_bind(struct dgram_sock *, const struct fnu_network_endpoint *);
 int proninx_dgram_connect(struct dgram_sock *, const struct fnu_network_endpoint *);
 int proninx_dgram_reuse(struct dgram_sock *, int);
-int proninx_dgram_sendto(struct dgram_sock *, const void *, uint,
+int proninx_dgram_sendto(struct dgram_sock *, struct uio *,
                        const struct fnu_network_endpoint *, int);
 int proninx_dgram_recv(struct dgram_sock *, struct dgram **, uint, int);
 void proninx_dgram_free(struct dgram *);

@@ -18,6 +18,9 @@ struct bios_dap {
 
 int bios_putc(int c);
 int bios_getkey(void);
+void bios_draw(uint x, uint y, uint color, const char *text, uint length);
+void bios_clear(void);
+void bios_reboot(void);
 void bios_wait(int us);
 int bios_disk_extcheck(int drive);
 int bios_disk_read(int drive, struct bios_dap *dap);

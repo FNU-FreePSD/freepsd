@@ -73,7 +73,7 @@ uint blockdev_maxphys(uint device);
 int blockdev_flush(uint device);
 void blockdev_stall(void);
 void blockdev_restart(void);
-void blockdev_flush_all(void);
+int blockdev_flush_all(void);
 void blockdev_powerdown_all(void);
 int blockdev_memory(uint device);
 
@@ -85,10 +85,6 @@ int blockdev_read_data_uio(const struct blockdev *volume, uint64_t offset,
 int blockdev_write_data_uio(const struct blockdev *volume, uint64_t offset,
                             struct uio *uio, uint length);
 int blockdev_write_uio(const struct blockdev *volume, struct uio *uio);
-int blockdev_read_raw(const struct blockdev *volume, uint64_t offset, void *dst,
-                      uint length);
-int blockdev_write_raw(const struct blockdev *volume, uint64_t offset,
-                       const void *src, uint length);
 int blockdev_read(const struct blockdev *volume, uint64_t offset, void *dst,
                   uint length);
 int blockdev_write(const struct blockdev *volume, uint64_t offset,

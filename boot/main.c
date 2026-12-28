@@ -420,7 +420,14 @@ void main(void) {
   guid_text(esp.guid, uuid);
   env_set(&env, "boot.partuuid", uuid);
   disk_root = root_env(&disk, &env) == 0;
-  autoboot(&env, bios_getkey, bios_nap);
+  // BIOS data area text geometry, with rows stored as the last row index.
+  struct boot_console console = {
+      .cols = flat_rd32(0x44a) & 0xffff,
+      .rows = (flat_rd32(0x484) & 0xff) + 1,
+      .key = bios_getkey, .nap = bios_nap, .clear = bios_clear,
+      .draw = bios_draw, .reboot = bios_reboot,
+  };
+  autoboot(&env, &console, disk_root);
 
   entry = read_kernel(&klo, &khi, &ksize);
   putdec(num, ksize >> 10);
@@ -429,7 +436,7 @@ void main(void) {
   putstr(" KB\n");
 
   // the live root only; a root on disk needs none
-  if ((!disk_root || env_true(&env, "ramdisk_load")) &&
+  if ((!disk_root || env_true(&env, "boot_ramdisk") || env_true(&env, "ramdisk_load")) &&
       fat_file_size("/fnu/ramdisk", &rneed) == 0 && rneed != 0) {
     avoid[0][0] = stage;
     avoid[0][1] = stage + stage_len;

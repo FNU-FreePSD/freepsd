@@ -191,7 +191,12 @@ int unveil_add(struct proc *p, char *path, const char *perms) {
   }
   acquiresleep(&pr->uvlock);
   if (pr->uv == 0)
-    pr->uv = malloc(UNVEIL_MAX_DIRS * sizeof(*pr->uv), M_PROC, M_WAITOK | M_ZERO);
+    pr->uv = malloc(UNVEIL_MAX_DIRS * sizeof(*pr->uv), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (pr->uv == 0) {
+    iput(held);
+    error = FNU_ERR_NOMEMORY;
+    goto out;
+  }
   if ((uv = lookup(pr, held)) != 0) {
     iput(held);
     if (dir != 0) {
@@ -217,7 +222,11 @@ int unveil_add(struct proc *p, char *path, const char *perms) {
     error = FNU_ERR_ARGSTOOLONG;
     goto out;
   }
-  n = malloc(sizeof(*n) + strlen(name) + 1, M_PROC, M_WAITOK);
+  n = malloc(sizeof(*n) + strlen(name) + 1, M_PROC, M_WAITOK | M_CANFAIL);
+  if (n == 0) {
+    error = FNU_ERR_NOMEMORY;
+    goto out;
+  }
   n->flags = flags;
   strlcpy(n->name, name, strlen(name) + 1);
   n->next = uv->names;
@@ -246,7 +255,7 @@ void unveil_destroy(struct process *pr) {
   pr->uvnames = 0;
 }
 
-void unveil_copy(struct process *from, struct process *to) {
+int unveil_copy(struct process *from, struct process *to) {
   struct unvname *n, *c;
   int i;
 
@@ -255,15 +264,23 @@ void unveil_copy(struct process *from, struct process *to) {
   to->uvcount = 0;
   to->uvnames = 0;
   if (from->uv == 0)
-    return;
-  to->uv = malloc(UNVEIL_MAX_DIRS * sizeof(*to->uv), M_PROC, M_WAITOK | M_ZERO);
+    return 0;
+  to->uv = malloc(UNVEIL_MAX_DIRS * sizeof(*to->uv), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (to->uv == 0)
+    return -1;
   acquiresleep(&from->uvlock);
   for (i = 0; i < from->uvcount; i++) {
     to->uv[i].dir = idup(from->uv[i].dir);
+    to->uvcount++;
     to->uv[i].cover = from->uv[i].cover;
     to->uv[i].flags = from->uv[i].flags;
     for (n = from->uv[i].names; n != 0; n = n->next) {
-      c = malloc(sizeof(*c) + strlen(n->name) + 1, M_PROC, M_WAITOK);
+      c = malloc(sizeof(*c) + strlen(n->name) + 1, M_PROC, M_WAITOK | M_CANFAIL);
+      if (c == 0) {
+        releasesleep(&from->uvlock);
+        unveil_destroy(to);
+        return -1;
+      }
       c->flags = n->flags;
       strlcpy(c->name, n->name, strlen(n->name) + 1);
       c->next = to->uv[i].names;
@@ -271,8 +288,8 @@ void unveil_copy(struct process *from, struct process *to) {
       to->uvnames++;
     }
   }
-  to->uvcount = from->uvcount;
   releasesleep(&from->uvlock);
+  return 0;
 }
 
 int unveil_active(struct process *pr) {

@@ -200,7 +200,7 @@ static int randomread(struct inode *ip, struct uio *uio) {
   char *buf;
 
   (void)ip;
-  if ((buf = page_alloc()) == 0)
+  if ((buf = page_alloc_optional()) == 0)
     return -FNU_ERR_NOMEMORY;
   while (uio->uio_resid > 0) {
     size_t chunk = uio->uio_resid > PGSIZE ? PGSIZE : uio->uio_resid;

@@ -272,7 +272,9 @@ static int change(struct eventq *eq, const struct fnu_event *c) {
       return FNU_ERR_NOTFOUND;
     if (eq->count >= FNU_EVENTS_MAX)
       return FNU_ERR_NOSPACE;
-    kn = malloc(sizeof(*kn), M_FILE, M_WAITOK | M_ZERO);
+    kn = malloc(sizeof(*kn), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
+    if (kn == 0)
+      return FNU_ERR_NOMEMORY;
     kn->eq = eq;
     kn->ev = *c;
     kn->ev.flags &= FNU_EV_ONESHOT | FNU_EV_CLEAR | FNU_EV_DISPATCH;
@@ -437,7 +439,11 @@ int sys_eventq(struct proc *p, const register_t *uap, register_t *retval) {
 
   if ((f = filealloc()) == 0)
     return FNU_ERR_SYSTEMFULL;
-  eq = malloc(sizeof(*eq), M_FILE, M_WAITOK | M_ZERO);
+  eq = malloc(sizeof(*eq), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (eq == 0) {
+    fileclose(f);
+    return FNU_ERR_NOMEMORY;
+  }
   initsleeplock(&eq->lock, "eventq");
   eq->owner = p->p_p;
   f->type = FD_EVENTQ;
@@ -484,7 +490,11 @@ int sys_events(struct proc *p, const register_t *uap, register_t *retval) {
            (uint64_t)(to.nsec + (1000000000 / HZ) - 1) / (1000000000 / HZ);
   }
   if (room > 0)
-    out = malloc((size_t)room * sizeof(*out), M_TEMP, M_WAITOK);
+    out = malloc((size_t)room * sizeof(*out), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (room > 0 && out == 0) {
+    FRELE(f);
+    return FNU_ERR_NOMEMORY;
+  }
   acquiresleep(&eq->lock);
   for (i = 0; i < nchanges; i++) {
     if (copyin(p->p_p->pgdir, &c, (uintptr_t)(uchanges + (uint64_t)i * sizeof(c)),

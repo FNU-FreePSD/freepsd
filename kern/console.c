@@ -1326,7 +1326,9 @@ static int pty_grow(void) {
 
   if ((first = nptys) + PTYCHUNK > maxptys)
     return FNU_ERR_NODEVICE;
-  chunk = malloc(PTYCHUNK * sizeof(*chunk), M_DEVBUF, M_WAITOK | M_ZERO);
+  chunk = malloc(PTYCHUNK * sizeof(*chunk), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (chunk == 0)
+    return FNU_ERR_NOMEMORY;
   for (i = 0; i < PTYCHUNK; i++) {
     chunk[i].pty = 1;
     chunk[i].unit = NFIXED + first + i;

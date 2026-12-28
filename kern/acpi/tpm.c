@@ -672,7 +672,9 @@ static int tpm_write(struct inode *ip __unused, struct uio *uio) {
 
   if (len < HEADER || len > DEVSIZE)
     return -FNU_ERR_INVALID;
-  in = malloc(len, M_TEMP, M_WAITOK);
+  in = malloc(len, M_TEMP, M_WAITOK | M_CANFAIL);
+  if (in == 0)
+    return -FNU_ERR_NOMEMORY;
   if (uiomove(in, len, uio) != 0) {
     free(in, M_TEMP);
     return -FNU_ERR_FAULT;

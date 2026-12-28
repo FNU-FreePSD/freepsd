@@ -172,9 +172,11 @@ int exec_user(uintptr_t upath, uintptr_t uargv, uintptr_t uenvp) {
 
   if ((error = pn_get(upath, &path)) != 0)
     return error;
-  buf = malloc(NCARGS, M_TEMP, M_WAITOK);
-  ptrs = malloc((size_t)room * sizeof(char *), M_TEMP, M_WAITOK);
-  if ((na = vec_copyin(uargv, ptrs, room, buf, &used)) < 0)
+  buf = malloc(NCARGS, M_TEMP, M_WAITOK | M_CANFAIL);
+  ptrs = malloc((size_t)room * sizeof(char *), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (buf == 0 || ptrs == 0)
+    error = FNU_ERR_NOMEMORY;
+  else if ((na = vec_copyin(uargv, ptrs, room, buf, &used)) < 0)
     error = -na;
   else if ((ne = vec_copyin(uenvp, ptrs + na, room - na, buf, &used)) < 0)
     error = -ne;
@@ -319,7 +321,7 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   struct elfhdr elf;
   struct inode *ip;
   struct proghdr ph, *seg = 0;
-  struct vm_entry *image = 0;
+  struct vm_entry *image = 0, *stack = 0;
   pte_t *pgdir = NULL, *oldpgdir;
   int setuid_to = -1, setgid_to = -1;
   uintptr_t lo = ~(uintptr_t)0, hi = 0;
@@ -361,7 +363,11 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
       elf.phentsize != sizeof(ph) || elf.phoff > ip->size ||
       ip->size - elf.phoff < elf.phnum * sizeof(ph))
     goto bad;
-  seg = malloc(elf.phnum * sizeof(ph), M_TEMP, M_WAITOK);
+  seg = malloc(elf.phnum * sizeof(ph), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (seg == 0) {
+    error = FNU_ERR_NOMEMORY;
+    goto bad;
+  }
   for (i = 0, off = elf.phoff; i < elf.phnum; i++, off += sizeof(ph)) {
     if (readi(ip, (char *)&ph, (uint)off, sizeof(ph)) != sizeof(ph))
       goto bad;
@@ -411,6 +417,11 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
       ssize)
     goto bad;
 
+  stack = vm_entry_anon(USRSTACK - ssize, ssize, FNU_MEM_READ | FNU_MEM_WRITE);
+  if (stack == 0) {
+    error = FNU_ERR_NOMEMORY;
+    goto bad;
+  }
   if (single_thread(curproc) < 0) {
     leave = 1;
     goto bad;
@@ -454,8 +465,7 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   curproc->p_p->rss = hat_resident(pgdir);
   vm_entries_attach(curproc, image);
   image = 0;
-  vm_entries_attach(curproc, vm_entry_anon(USRSTACK - ssize, ssize,
-                                           FNU_MEM_READ | FNU_MEM_WRITE));
+  vm_entries_attach(curproc, stack);
   hat_switch(curproc->p_p->pgdir);
   single_thread_clear(curproc);
   hat_free(oldpgdir);
@@ -490,6 +500,7 @@ bad:
   if (seg != 0)
     free(seg, M_TEMP);
   vm_entries_free(image);
+  vm_entries_free(stack);
   if (pgdir)
     hat_free(pgdir);
   if (ip) {

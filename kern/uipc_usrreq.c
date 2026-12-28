@@ -116,7 +116,9 @@ int unp_internalize(const int *fds, int n, struct sorights **out) {
   if (n == 0)
     return 0;
   r = malloc(sizeof(*r) + (size_t)n * sizeof(r->fp[0]), M_TEMP,
-             M_WAITOK | M_ZERO);
+             M_WAITOK | M_CANFAIL | M_ZERO);
+  if (r == 0)
+    return FNU_ERR_NOMEMORY;
   for (i = 0; i < n && error == 0; i++) {
     if ((r->fp[i] = fd_getfile(p->p_p, fds[i])) == 0) {
       error = FNU_ERR_BADHANDLE;
@@ -331,12 +333,12 @@ static void unp_gc(void) {
 // STREAM BUFFERS
 
 static struct unp_sb *sb_new(void) {
-  struct unp_sb *sb = malloc(sizeof(*sb), M_FILE, M_WAITOK | M_ZERO);
+  struct unp_sb *sb = malloc(sizeof(*sb), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
 
   if (sb == 0)
     return 0;
   sb->size = (uint)unp_sendspace;
-  if ((sb->buf = malloc(sb->size, M_FILE, M_WAITOK)) == 0) {
+  if ((sb->buf = malloc(sb->size, M_FILE, M_WAITOK | M_CANFAIL)) == 0) {
     free(sb, M_FILE);
     return 0;
   }
@@ -436,7 +438,11 @@ static int stream_send(struct socket *so, struct uio *uio,
     return -FNU_ERR_NOTCONNECTED;
   }
   if (rights != 0) {
-    m = malloc(sizeof(*m), M_TEMP, M_WAITOK);
+    m = malloc(sizeof(*m), M_TEMP, M_WAITOK | M_CANFAIL);
+    if (m == 0) {
+      unp_dispose(rights);
+      return -FNU_ERR_NOMEMORY;
+    }
     m->rights = rights;
   }
   mtx_enter(&sb->lock);
@@ -633,7 +639,9 @@ static int unp_attach(struct socket *so) {
 
   if (so->type != FNU_SOCKET_STREAM && so->type != FNU_SOCKET_DATAGRAM)
     return FNU_ERR_WRONGTYPE;
-  u = malloc(sizeof(*u), M_FILE, M_WAITOK | M_ZERO);
+  u = malloc(sizeof(*u), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (u == 0)
+    return FNU_ERR_NOBUFFERS;
   u->so = so;
   u->acc_tail = &u->acc_head;
   u->dqtail = &u->dq;
@@ -842,6 +850,8 @@ static int unp_connect(struct socket *so, const struct sockaddr_any *a, int nonb
     if (u->listening)
       return FNU_ERR_UNSUPPORTED;
     ns = soalloc(FNU_NET_LOCAL, FNU_SOCKET_STREAM, &unp_usrreqs);
+    if (ns == 0)
+      return FNU_ERR_NOBUFFERS;
     if ((error = unp_attach(ns)) != 0 || (up = sb_new()) == 0 ||
         (down = sb_new()) == 0) {
       sb_unmade(up, down);
@@ -964,7 +974,12 @@ static int send_dgram(struct socket *so, struct uio *uio, const struct sockaddr_
       unp_dispose(rights);
     return -error;
   }
-  d = malloc(sizeof(*d) + (len > 0 ? len : 1), M_TEMP, M_WAITOK);
+  d = malloc(sizeof(*d) + (len > 0 ? len : 1), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (d == 0) {
+    if (rights != 0)
+      unp_dispose(rights);
+    return -FNU_ERR_NOBUFFERS;
+  }
   d->next = 0;
   d->len = (uint)len;
   d->rights = rights;

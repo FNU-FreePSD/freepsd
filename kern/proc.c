@@ -396,7 +396,9 @@ static struct uidinfo *uifind(uint uid) {
       return ui;
     }
     mtx_leave(&proctree_lock);
-    fresh = malloc(sizeof(*fresh), M_PROC, M_WAITOK | M_ZERO);
+    fresh = malloc(sizeof(*fresh), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO);
+    if (fresh == 0)
+      return 0;
   }
 }
 
@@ -616,9 +618,10 @@ struct pgalloc {
   struct session *sess;
 };
 
-static void pgalloc_get(struct pgalloc *a, int mksess) {
-  a->pg = malloc(sizeof(*a->pg), M_PROC, M_WAITOK | M_ZERO);
-  a->sess = mksess ? malloc(sizeof(*a->sess), M_PROC, M_WAITOK | M_ZERO) : 0;
+static int pgalloc_get(struct pgalloc *a, int mksess) {
+  a->pg = malloc(sizeof(*a->pg), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO);
+  a->sess = mksess ? malloc(sizeof(*a->sess), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO) : 0;
+  return a->pg != 0 && (!mksess || a->sess != 0);
 }
 
 static void pgalloc_put(struct pgalloc *a) {
@@ -679,7 +682,7 @@ static void pgsignal(struct pgrp *pg, int sig, pid_t sender) {
 static int thread_stack(struct proc *p) {
   char *sp;
 
-  if ((p->kstack = kheap_alloc(KSTACKSIZE, PGSIZE, M_WAITOK)) == 0)
+  if ((p->kstack = kheap_alloc(KSTACKSIZE, PGSIZE, M_WAITOK | M_CANFAIL)) == 0)
     return -1;
   sp = p->kstack + KSTACKSIZE;
   sp -= sizeof *p->tf;
@@ -694,7 +697,7 @@ static int thread_stack(struct proc *p) {
 }
 
 static struct proc *thread_alloc(void) {
-  struct proc *p = malloc(sizeof(*p), M_PROC, M_WAITOK | M_ZERO);
+  struct proc *p = malloc(sizeof(*p), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO);
 
   if (p == 0)
     return 0;
@@ -725,20 +728,24 @@ static int room_for(struct uidinfo *ui, uint ruid, int limit) {
   return chgproccnt(ui, 1, ruid != 0 ? limit : 0);
 }
 
-static struct proc *allocproc(struct process *parent, uint ruid, int limit) {
-  struct process *pr = malloc(sizeof(*pr), M_PROC, M_WAITOK | M_ZERO);
-  struct proc *p = thread_alloc();
-  struct uidinfo *ui = uifind(ruid);
+static struct proc *allocproc(struct process *parent, uint ruid, int limit,
+                              int *error) {
+  struct process *pr = malloc(sizeof(*pr), M_PROC, M_WAITOK | M_CANFAIL | M_ZERO);
+  struct proc *p;
+  struct uidinfo *ui;
   struct pgalloc a = {0, 0};
   int i;
 
-  if (p == 0) {
+  if (error != 0)
+    *error = FNU_ERR_NOMEMORY;
+  if (pr == 0)
+    return 0;
+  if ((p = thread_alloc()) == 0) {
     free(pr, M_PROC);
-    mtx_enter(&proctree_lock);
-    uifree(ui);
-    mtx_leave(&proctree_lock);
     return 0;
   }
+  if ((ui = uifind(ruid)) == 0)
+    goto fail;
   initsleeplock(&pr->vmlock, "vmspace");
   initsleeplock(&pr->uvlock, "unveil");
   for (i = 0; i < FNU_LIMIT_COUNT; i++) {
@@ -758,10 +765,16 @@ static struct proc *allocproc(struct process *parent, uint ruid, int limit) {
   pr->start_ns = uptime_ns();
   if (parent != 0)
     memmove(pr->args, parent->args, sizeof(pr->args));
-  if (parent == 0)
-    pgalloc_get(&a, 1);
+  if (parent == 0 && !pgalloc_get(&a, 1)) {
+    mtx_enter(&proctree_lock);
+    uifree(ui);
+    mtx_leave(&proctree_lock);
+    goto fail;
+  }
 
   mtx_enter(&proctree_lock);
+  if (error != 0)
+    *error = FNU_ERR_WOULDBLOCK;
   if (!room_for(ui, ruid, limit)) {
     uifree(ui);
     mtx_leave(&proctree_lock);
@@ -821,6 +834,7 @@ static void process_undo(struct proc *p) {
     hat_free(pr->pgdir);
   }
   fd_reset(pr);
+  unveil_destroy(pr);
   mtx_enter(&proctree_lock);
   if (pr->parent != 0 && qualifies(pr->parent, pr->ps_pgrp))
     jobc_adjust(pr->ps_pgrp, 0);
@@ -830,9 +844,11 @@ static void process_undo(struct proc *p) {
 
 int64_t get_nprocs(void) { return nprocs; }
 
-void proc_setruid(struct process *pr, uint ruid) {
+int proc_setruid(struct process *pr, uint ruid) {
   struct uidinfo *ui = uifind(ruid), *old;
 
+  if (ui == 0)
+    return FNU_ERR_NOMEMORY;
   mtx_enter(&proctree_lock);
   old = pr->ps_ruidinfo;
   chgproccnt(old, -1, 0);
@@ -841,6 +857,7 @@ void proc_setruid(struct process *pr, uint ruid) {
   pr->ruid = ruid;
   uifree(old);
   mtx_leave(&proctree_lock);
+  return 0;
 }
 
 int64_t get_nthreads(void) { return nthreads; }
@@ -865,7 +882,7 @@ void create_init(void) {
   struct proc *p;
   struct process *pr;
 
-  if ((p = allocproc(0, 0, 0)) == 0)
+  if ((p = allocproc(0, 0, 0, 0)) == 0)
     panic("create_init: no process");
   pr = p->p_p;
   initprocess = p;
@@ -893,8 +910,9 @@ pid_t fork(void) {
 
   if (pr->rlim[FNU_LIMIT_PROCS].cur < (uint64_t)limit)
     limit = (int)pr->rlim[FNU_LIMIT_PROCS].cur;
-  if ((np = allocproc(pr, pr->ruid, limit)) == 0)
-    return -FNU_ERR_WOULDBLOCK;
+  int error;
+  if ((np = allocproc(pr, pr->ruid, limit, &error)) == 0)
+    return -error;
   npr = np->p_p;
 
   mtx_enter(&proctree_lock);
@@ -904,7 +922,7 @@ pid_t fork(void) {
   if ((npr->pgdir = hat_alloc()) == 0 ||
       vm_fork(curproc, np) < 0 ||
       (pr->sigcode != 0 && sigcode_map(npr->pgdir, pr->sigcode) < 0) ||
-      fd_copy(pr, npr) < 0) {
+      unveil_copy(pr, npr) < 0 || fd_copy(pr, npr) < 0) {
     mtx_enter(&proctree_lock);
     pr->swapfrozen--;
     mtx_leave(&proctree_lock);
@@ -923,7 +941,6 @@ pid_t fork(void) {
   npr->pledged = pr->pledged;
   npr->pledge = pr->pledge;
   npr->execpledge = pr->execpledge;
-  unveil_copy(pr, npr);
   npr->uid = pr->uid;
   npr->gid = pr->gid;
   npr->ruid = pr->ruid;
@@ -2295,7 +2312,10 @@ pid_t setsid(void) {
   struct process *pr = curproc->p_p;
   struct pgalloc a;
 
-  pgalloc_get(&a, 1);
+  if (!pgalloc_get(&a, 1)) {
+    pgalloc_put(&a);
+    return -FNU_ERR_NOMEMORY;
+  }
   mtx_enter(&proctree_lock);
   if (pr->pgid == pr->pid || pgfind(pr->pid) != 0) {
     mtx_leave(&proctree_lock);
@@ -2318,7 +2338,10 @@ int setpgid(pid_t pid, pid_t pgid) {
 
   if (pid < 0 || pgid < 0)
     return FNU_ERR_INVALID;
-  pgalloc_get(&a, 0);
+  if (!pgalloc_get(&a, 0)) {
+    pgalloc_put(&a);
+    return FNU_ERR_NOMEMORY;
+  }
   mtx_enter(&proctree_lock);
   target = pid == 0 || pid == self->pid ? self : process_find(pid);
   if (target == 0 || (target != self && target->parent != self))
@@ -2494,7 +2517,7 @@ int kthread_create(void (*func)(void *), void *arg, struct proc **newpp,
 
   if (func == 0)
     return FNU_ERR_INVALID;
-  if ((p = allocproc(0, 0, 0)) == 0)
+  if ((p = allocproc(0, 0, 0, 0)) == 0)
     return FNU_ERR_WOULDBLOCK;
 
   p->p_p->pgdir = kernel_pgdir;

@@ -75,7 +75,9 @@ int sys_procinfo(struct proc *p, const register_t *uap, register_t *retval) {
   }
   if ((room = (int)get_nprocs()) > capacity)
     room = capacity;
-  buf = malloc((size_t)room * sizeof(*buf), M_TEMP, M_WAITOK);
+  buf = malloc((size_t)room * sizeof(*buf), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (buf == 0)
+    return FNU_ERR_NOMEMORY;
   if ((n = procinfo_all(buf, room)) > room)
     n = room;
   if (copyout(p->p_p->pgdir, (uintptr_t)dst, buf, (size_t)n * sizeof(*buf)) < 0)
@@ -470,6 +472,9 @@ int sys_ident_set(struct proc *p, const register_t *uap, register_t *retval __un
     egid = id.egid;
   if (what & FNU_IDENT_SVGID)
     svgid = id.svgid;
+  int changed_ruid = ruid != pr->ruid;
+  if (changed_ruid && proc_setruid(pr, ruid) != 0)
+    return FNU_ERR_NOMEMORY;
   if (what & FNU_IDENT_GROUPS) {
     memset(pr->groups, 0, sizeof(pr->groups));
     memmove(pr->groups, id.groups, id.ngroups * sizeof(pr->groups[0]));
@@ -477,7 +482,7 @@ int sys_ident_set(struct proc *p, const register_t *uap, register_t *retval __un
   }
   if (what & FNU_IDENT_LOGIN)
     strlcpy(pr->login, id.login, MAXLOGNAME);
-  if (euid != pr->uid || svuid != pr->svuid || ruid != pr->ruid ||
+  if (euid != pr->uid || svuid != pr->svuid || changed_ruid ||
       egid != pr->gid || svgid != pr->svgid || rgid != pr->rgid)
     pr->sugid = 1;
   pr->uid = euid;
@@ -485,8 +490,6 @@ int sys_ident_set(struct proc *p, const register_t *uap, register_t *retval __un
   pr->gid = egid;
   pr->rgid = rgid;
   pr->svgid = svgid;
-  if (ruid != pr->ruid)
-    proc_setruid(pr, ruid);
   return 0;
 }
 
@@ -626,7 +629,9 @@ int sys_netinfo(struct proc *p, const register_t *uap, register_t *retval) {
   if ((n = if_info_all(0, 0)) < capacity)
     capacity = n;
   if (capacity > 0)
-    buf = malloc((size_t)capacity * sizeof(*buf), M_TEMP, M_WAITOK);
+    buf = malloc((size_t)capacity * sizeof(*buf), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (capacity > 0 && buf == 0)
+    return FNU_ERR_NOMEMORY;
   n = if_info_all(buf, capacity);
   if (capacity > 0 &&
       copyout(p->p_p->pgdir, (uintptr_t)dst, buf,
@@ -678,8 +683,10 @@ int sys_nettable(struct proc *p, const register_t *uap, register_t *retval) {
     if (capacity > count)
       capacity = count;
     if (capacity)
-      buf = malloc((size_t)capacity * sizeof(*buf), M_TEMP, M_WAITOK);
+      buf = malloc((size_t)capacity * sizeof(*buf), M_TEMP, M_WAITOK | M_CANFAIL);
   }
+  if (capacity > 0 && buf == 0)
+    return FNU_ERR_NOMEMORY;
   count = net_stack_table(buf, capacity);
   if (buf) {
     if (copyout(p->p_p->pgdir, (uintptr_t)uap[0], buf,

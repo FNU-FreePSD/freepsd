@@ -41,8 +41,10 @@ static const struct pr_usrreqs *protocol(int domain) {
 }
 
 struct socket *soalloc(int domain, int type, const struct pr_usrreqs *usrreqs) {
-  struct socket *so = malloc(sizeof(*so), M_FILE, M_WAITOK | M_ZERO);
+  struct socket *so = malloc(sizeof(*so), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
 
+  if (so == 0)
+    return 0;
   so->domain = domain;
   so->type = type;
   so->usrreqs = usrreqs;
@@ -67,6 +69,8 @@ int socreate(int domain, int type, int proto, struct socket **out) {
       (type != FNU_SOCKET_RAW || (domain != FNU_NET_INET && domain != FNU_NET_INET6)))
     return FNU_ERR_WRONGTYPE;
   so = soalloc(domain, type, pr);
+  if (so == 0)
+    return FNU_ERR_NOBUFFERS;
   so->protocol = proto;
   if ((error = pr->attach(so)) != 0) {
     free(so, M_FILE);
@@ -424,7 +428,9 @@ static int msg_rights(struct proc *p, struct socket *so, const struct fnu_msg *m
     return 0;
   if (so->domain != FNU_NET_LOCAL || m->nfds > SOCK_MAXFDS)
     return FNU_ERR_INVALID;
-  fds = malloc(m->nfds * sizeof(int), M_TEMP, M_WAITOK);
+  fds = malloc(m->nfds * sizeof(int), M_TEMP, M_WAITOK | M_CANFAIL);
+  if (fds == 0)
+    return FNU_ERR_NOMEMORY;
   if (copyin(p->p_p->pgdir, fds, (uintptr_t)m->fds, m->nfds * sizeof(int)) < 0)
     error = FNU_ERR_FAULT;
   else
@@ -500,7 +506,11 @@ static int recv_sock(struct proc *p, const register_t *uap, register_t *retval,
     nfds = m.fds != 0 && m.nfds < (uint32)rights->n ? (int)m.nfds
            : m.fds != 0                              ? rights->n
                                                      : 0;
-    fds = malloc((size_t)(nfds > 0 ? nfds : 1) * sizeof(int), M_TEMP, M_WAITOK);
+    fds = malloc((size_t)(nfds > 0 ? nfds : 1) * sizeof(int), M_TEMP, M_WAITOK | M_CANFAIL);
+    if (fds == 0) {
+      unp_dispose(rights);
+      return FNU_ERR_NOMEMORY;
+    }
     if ((error = unp_externalize(rights, fds, &nfds, want, (int *)&m.flags)) == 0 &&
         nfds > 0 && copyout(p->p_p->pgdir, (uintptr_t)m.fds, fds,
                             (size_t)nfds * sizeof(int)) < 0)

@@ -7,6 +7,7 @@
 #include "param.h"
 #include "proc.h"
 #include "mutex.h"
+#include "uio.h"
 
 #include "lwip/dhcp.h"
 #include "lwip/dhcp6.h"
@@ -738,45 +739,76 @@ static void endpoint_to(const struct fnu_network_endpoint *ep, ip_addr_t *addr) 
 struct dgram_sock {
   struct udp_pcb *pcb;
   struct raw_pcb *raw;
+  struct mutex lock;
   struct dgram *head, **tail;
   uint qbytes;
   struct selinfo rsel;
 };
 
-static void dgram_queue(struct dgram_sock *u, struct pbuf *p, const ip_addr_t *addr,
-                        u16_t port) {
+// A UDP callback owns its input. A single private packet can stay with
+// the socket until its last reader is finished. Raw callbacks borrow their
+// input, and shared or chained packets still require a private copy.
+static int dgram_queue(struct dgram_sock *u, struct pbuf *p, const ip_addr_t *addr,
+                       u16_t port, int owned) {
   struct dgram *d;
+  int keep = 0;
 
-  if (u->qbytes + p->tot_len <= (uint)udp_recvspace &&
-      (d = malloc(sizeof(*d) + p->tot_len, M_DEVBUF, M_NOWAIT)) != 0) {
-    pbuf_copy_partial(p, d->data, p->tot_len, 0);
-    d->len = p->tot_len;
-    d->next = 0;
-    endpoint_from(&d->peer, addr, port);
-    *u->tail = d;
-    u->tail = &d->next;
-    u->qbytes += d->len;
-    netwake(u, &u->rsel, 0);
+#if MEM_CUSTOM_ALLOCATOR && !LWIP_STATS && !SYS_LIGHTWEIGHT_PROT
+  keep = owned && p->ref == 1 && p->next == 0 &&
+         (pbuf_match_type(p, PBUF_RAM) ||
+          ((p->flags & PBUF_FLAG_IS_CUSTOM) &&
+           ((struct pbuf_custom *)p)->custom_free_function == netisr_free));
+#endif
+  if (sizeof(*d) + p->tot_len > (uint)udp_recvspace)
+    return 0;
+  d = malloc(sizeof(*d) + (keep ? 0 : p->tot_len), M_DEVBUF, M_NOWAIT);
+  if (d == 0)
+    return 0;
+  d->refs = 1;
+  d->len = p->tot_len;
+  d->next = 0;
+  d->packet = keep ? p : 0;
+  endpoint_from(&d->peer, addr, port);
+  if (keep) {
+    d->data = p->payload;
+  } else {
+    d->data = d + 1;
+    pbuf_copy_partial(p, d + 1, p->tot_len, 0);
   }
+  mtx_enter(&u->lock);
+  if (u->qbytes + sizeof(*d) + d->len > (uint)udp_recvspace) {
+    mtx_leave(&u->lock);
+    free(d, M_DEVBUF);
+    return 0;
+  }
+  *u->tail = d;
+  u->tail = &d->next;
+  u->qbytes += sizeof(*d) + d->len;
+  netwake(u, &u->rsel, 0);
+  mtx_leave(&u->lock);
+  return keep;
 }
 
 static void so_udp_input(void *arg, struct udp_pcb *pcb, struct pbuf *p,
-                      const ip_addr_t *addr, u16_t port) {
+                         const ip_addr_t *addr, u16_t port) {
   (void)pcb;
-  dgram_queue(arg, p, addr, port);
-  pbuf_free(p);
+  if (!dgram_queue(arg, p, addr, port, 1))
+    pbuf_free(p);
 }
 
 static u8_t so_raw_input(void *arg, struct raw_pcb *pcb, struct pbuf *p,
                          const ip_addr_t *addr) {
   (void)pcb;
-  dgram_queue(arg, p, addr, 0);
+  dgram_queue(arg, p, addr, 0, 0);
   return 0;
 }
 
 int proninx_dgram_open(struct dgram_sock **out, int family) {
-  struct dgram_sock *u = malloc(sizeof(*u), M_DEVBUF, M_WAITOK | M_ZERO);
+  struct dgram_sock *u = malloc(sizeof(*u), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
 
+  if (u == 0)
+    return -FNU_ERR_NOBUFFERS;
+  mtx_init(&u->lock, "dgram");
   u->tail = &u->head;
   net_enter();
   // the pcb's address type is the socket's, V4 unless it asked for IPv6
@@ -793,8 +825,11 @@ int proninx_dgram_open(struct dgram_sock **out, int family) {
 }
 
 int proninx_dgram_raw_open(struct dgram_sock **out, int protocol) {
-  struct dgram_sock *u = malloc(sizeof(*u), M_DEVBUF, M_WAITOK | M_ZERO);
+  struct dgram_sock *u = malloc(sizeof(*u), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
 
+  if (u == 0)
+    return -FNU_ERR_NOBUFFERS;
+  mtx_init(&u->lock, "dgram");
   u->tail = &u->head;
   net_enter();
   int v6 = protocol == FNU_PROTO_ICMPV6;
@@ -888,7 +923,16 @@ static struct netif *onlink(const ip_addr_t *dst) {
   return 0;
 }
 
-int proninx_dgram_sendto(struct dgram_sock *u, const void *buffer, uint length,
+// Only the active UDP sender relinquishes its packet before polling loopback.
+// TCP, raw sockets and multicast output may still need the original headers.
+static struct pbuf *sending_udp;
+
+int proninx_loopback_reuse(struct pbuf *p) {
+  return p == sending_udp && p->ref == 1 && p->next == 0 &&
+         !(p->flags & PBUF_FLAG_MCASTLOOP);
+}
+
+int proninx_dgram_sendto(struct dgram_sock *u, struct uio *uio,
                        const struct fnu_network_endpoint *endpoint,
                        int dontroute) {
   struct pbuf *packet;
@@ -896,16 +940,32 @@ int proninx_dgram_sendto(struct dgram_sock *u, const void *buffer, uint length,
   ip_addr_t address;
   err_t result;
 
-  if (length > 0xffffu)
+  uint length = (uint)uio->uio_resid;
+
+  if (uio->uio_resid > 0xffffu)
     return -FNU_ERR_MSGTOOBIG;
+  // PBUF_RAM is private until send. This port uses the kernel allocator
+  // and has no shared lwIP allocation statistics.
+#if !MEM_CUSTOM_ALLOCATOR || LWIP_STATS
   net_enter();
+#endif
   packet = pbuf_alloc(u->raw != 0 ? PBUF_IP : PBUF_TRANSPORT, (u16_t)length, PBUF_RAM);
-  if (!packet || pbuf_take(packet, buffer, (u16_t)length) != ERR_OK) {
-    if (packet)
-      pbuf_free(packet);
-    net_leave();
+#if !MEM_CUSTOM_ALLOCATOR || LWIP_STATS
+  net_leave();
+#endif
+  if (packet == 0)
     return -FNU_ERR_NOBUFFERS;
+  if (uiomove(packet->payload, length, uio) != 0) {
+#if !MEM_CUSTOM_ALLOCATOR || LWIP_STATS
+    net_enter();
+#endif
+    pbuf_free(packet);
+#if !MEM_CUSTOM_ALLOCATOR || LWIP_STATS
+    net_leave();
+#endif
+    return -FNU_ERR_FAULT;
   }
+  net_enter();
   if (u->raw && u->raw->chksum_reqd) {
     // lwIP writes the pseudo-header checksum into the first pbuf.
     if (packet->len < u->raw->chksum_offset + 2) {
@@ -930,6 +990,8 @@ int proninx_dgram_sendto(struct dgram_sock *u, const void *buffer, uint length,
     net_leave();
     return -FNU_ERR_MSGTOOBIG;
   }
+  if (u->raw == 0)
+    sending_udp = packet;
   if (dontroute && (n = onlink(&address)) == 0)
     result = ERR_RTE;
   else if (u->raw != 0 && n != 0) {
@@ -944,6 +1006,7 @@ int proninx_dgram_sendto(struct dgram_sock *u, const void *buffer, uint length,
     result = udp_sendto(u->pcb, packet, &address, endpoint->port);
   else
     result = udp_send(u->pcb, packet);
+  sending_udp = 0;
   pbuf_free(packet);
   netif_poll_all();
   net_leave();
@@ -952,44 +1015,39 @@ int proninx_dgram_sendto(struct dgram_sock *u, const void *buffer, uint length,
 
 int proninx_dgram_recv(struct dgram_sock *u, struct dgram **out, uint timeout_ms,
                      int peek) {
-  struct dgram *d, *c;
-  u32_t deadline;
-  uint len;
+  struct dgram *d;
+  u32_t deadline = deadline_of(timeout_ms);
 
-  deadline = deadline_of(timeout_ms);
-  for (;;) {
-    net_enter();
-    while (u->head == 0)
-      if (timeout_ms == 0 || netsleep(u, deadline) < 0) {
-        net_leave();
-        return waiterr();
-      }
-    d = u->head;
-    if (!peek) {
-      if ((u->head = d->next) == 0)
-        u->tail = &u->head;
-      u->qbytes -= d->len;
-      net_leave();
-      *out = d;
-      return 0;
+  mtx_enter(&u->lock);
+  while (u->head == 0) {
+    s32_t left = (s32_t)(deadline - sys_now());
+
+    if (left <= 0 ||
+        msleep(u, &u->lock, PSOCK | PCATCH, "netio", mstohz(left)) == FNU_ERR_INTERRUPTED) {
+      mtx_leave(&u->lock);
+      return waiterr();
     }
-    len = d->len;
-    net_leave();
-    c = malloc(sizeof(*c) + len, M_DEVBUF, M_WAITOK);
-    net_enter();
-    if ((d = u->head) != 0 && d->len <= len) {
-      memmove(c, d, sizeof(*d) + d->len);
-      c->next = 0;
-      net_leave();
-      *out = c;
-      return 0;
-    }
-    net_leave();
-    free(c, M_DEVBUF);
   }
+  d = u->head;
+  if (peek) {
+    __atomic_add_fetch(&d->refs, 1, __ATOMIC_RELAXED);
+  } else {
+    if ((u->head = d->next) == 0)
+      u->tail = &u->head;
+    u->qbytes -= sizeof(*d) + d->len;
+  }
+  mtx_leave(&u->lock);
+  *out = d;
+  return 0;
 }
 
-void proninx_dgram_free(struct dgram *d) { free(d, M_DEVBUF); }
+void proninx_dgram_free(struct dgram *d) {
+  if (__atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+    if (d->packet != 0)
+      pbuf_free(d->packet);
+    free(d, M_DEVBUF);
+  }
+}
 
 void proninx_dgram_close(struct dgram_sock *u) {
   struct dgram *d;
@@ -1002,7 +1060,7 @@ void proninx_dgram_close(struct dgram_sock *u) {
   net_leave();
   while ((d = u->head) != 0) {
     u->head = d->next;
-    free(d, M_DEVBUF);
+    proninx_dgram_free(d);
   }
   free(u, M_DEVBUF);
 }
@@ -1010,10 +1068,10 @@ void proninx_dgram_close(struct dgram_sock *u) {
 int proninx_dgram_readable(struct dgram_sock *u) {
   int ready;
 
-  net_enter();
+  mtx_enter(&u->lock);
   if (!(ready = u->head != 0))
     selrecord(&u->rsel);
-  net_leave();
+  mtx_leave(&u->lock);
   return ready;
 }
 
@@ -1021,9 +1079,9 @@ int proninx_dgram_readable(struct dgram_sock *u) {
 int64_t proninx_dgram_avail(struct dgram_sock *u) {
   int64_t n;
 
-  net_enter();
+  mtx_enter(&u->lock);
   n = u->head != 0 ? u->head->len : 0;
-  net_leave();
+  mtx_leave(&u->lock);
   return n;
 }
 
@@ -1374,8 +1432,10 @@ static err_t so_tcp_accepted(void *arg, struct tcp_pcb *pcb, err_t error) {
 }
 
 int proninx_tcp_open(struct tcp_sock **out) {
-  struct tcp_sock *t = tcp_sock_new(M_WAITOK);
+  struct tcp_sock *t = tcp_sock_new(M_WAITOK | M_CANFAIL);
 
+  if (t == 0)
+    return -FNU_ERR_NOBUFFERS;
   net_enter();
   if ((t->pcb = tcp_new()) == 0) {
     net_leave();

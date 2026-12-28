@@ -67,11 +67,23 @@ reverse order with SIGTERM to the process group, or their `stop=`, then
 SIGKILL after `timeout=`. Then init sends SIGHUP, SIGTERM and SIGKILL to
 whatever is left.
 
+## Boot menu
+
+The BIOS and UEFI loaders wait `autoboot_delay` seconds (3 by default).
+Use Up and Down to select an entry and Enter to confirm, or press its
+number directly. A key stops the countdown. `s` starts single-user mode
+and Escape opens the loader prompt. Set `autoboot_delay="NO"` or a negative
+delay in `/boot/loader.conf` to skip the menu.
+
+The console, root and boot options apply to the current boot. Choosing
+RAM disk loads the live image and requests it as the root filesystem.
+Changes to that filesystem are lost on reboot. The prompt accepts `boot`,
+`single`, `menu`, `reboot`, `show` and `set name=value`.
+
 ## Single user
 
-The loader waits `autoboot_delay` seconds (3). Enter boots, `s` boots single
-user, any other key stops the countdown. `boot_single="YES"` in
-`/boot/loader.conf` does the same. The root is mounted read-only. With
+`boot_single="YES"` in `/boot/loader.conf` selects single-user mode by
+default. The root is mounted read-only. With
 `console=insecure` in `/etc/init.conf` (the default) the root password is
 asked. ^D continues to multi user.
 

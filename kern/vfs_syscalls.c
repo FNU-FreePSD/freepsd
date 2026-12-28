@@ -3,6 +3,7 @@
 #include "blockdev.h"
 #include "defs.h"
 #include "devfs.h"
+#include "disk_latency.h"
 #include "file.h"
 #include "fs.h"
 #include "inc/abi.h"
@@ -132,11 +133,12 @@ int sys_unmount(struct proc *p, const register_t *uap, register_t *retval __unus
   if (!(flags & FNU_MNT_FORCE) && fs_dev_busy(dev)) {
     return FNU_ERR_BUSY;
   }
-  if (vfs_unmount_at(cover_dev, cover_inum) < 0) {
-    return FNU_ERR_INVALID;
-  }
-  fs_forget_dev(dev);
-  return 0;
+  if (!m->readonly && !(flags & FNU_MNT_FORCE) && vfs_sync_dev(dev) < 0)
+    return FNU_ERR_IO;
+  error = vfs_unmount_at(cover_dev, cover_inum);
+  if (error != FNU_ERR_INVALID)
+    fs_forget_dev(dev);
+  return error;
 }
 
 int sys_flush(struct proc *p, const register_t *uap, register_t *retval __unused) {
@@ -144,8 +146,7 @@ int sys_flush(struct proc *p, const register_t *uap, register_t *retval __unused
   int fd = (int)uap[0];
 
   if (fd == FNU_FLUSH_ALL) {
-    vfs_sync();
-    return 0;
+    return vfs_sync() < 0 ? FNU_ERR_IO : 0;
   }
   if ((f = fd_getfile(p->p_p, fd)) == 0)
     return FNU_ERR_BADHANDLE;
@@ -153,9 +154,13 @@ int sys_flush(struct proc *p, const register_t *uap, register_t *retval __unused
     FRELE(f);
     return FNU_ERR_INVALID;
   }
-  vfs_sync_dev(file_device(f));
+  uint device = file_device(f);
+  uint parent = partition_disk(device);
+  struct disk_sample sample = disk_latency_begin(parent ? parent : device);
+  int error = vfs_sync_dev(device);
+  disk_latency_end(sample, DISK_FSYNC, error < 0);
   FRELE(f);
-  return 0;
+  return error < 0 ? FNU_ERR_IO : 0;
 }
 
 int sys_fsstat(struct proc *p, const register_t *uap, register_t *retval) {

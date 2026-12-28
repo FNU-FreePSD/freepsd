@@ -473,8 +473,14 @@ static int ukbd_attach(struct usb_attach_arg *uaa) {
   int bootiface =
       uaa->subclass == USUBCLASS_BOOT && uaa->proto == UPROTO_BOOT_KEYBOARD;
 
-  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc == 0)
+    return -1;
   sc->unit = alloc_unr(&ukbd_units);
+  if (sc->unit < 0) {
+    free(sc, M_DEVBUF);
+    return -1;
+  }
   snprintf(sc->name, sizeof(sc->name), "ukbd%d", sc->unit);
   callout_init(&sc->repeat);
   sc->dev = dev;

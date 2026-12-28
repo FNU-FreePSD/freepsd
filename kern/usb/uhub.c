@@ -151,8 +151,14 @@ static int uhub_attach(struct usb_attach_arg *uaa) {
   uint16_t chars;
   int port, tt_think, type;
 
-  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc == 0)
+    return -1;
   sc->unit = alloc_unr(&uhub_units);
+  if (sc->unit < 0) {
+    free(sc, M_DEVBUF);
+    return -1;
+  }
   sc->dev = dev;
   sc->super = dev->speed == USB_SPEED_SUPER;
   snprintf(dev->name, sizeof(dev->name), "uhub%d", sc->unit);
@@ -172,7 +178,11 @@ static int uhub_attach(struct usb_attach_arg *uaa) {
     uhub_free(sc);
     return -1;
   }
-  sc->connected = malloc((size_t)sc->nports, M_DEVBUF, M_WAITOK | M_ZERO);
+  sc->connected = malloc((size_t)sc->nports, M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc->connected == 0) {
+    uhub_free(sc);
+    return -1;
+  }
   chars = hd.wHubCharacteristics;
   tt_think = (chars & UHD_TT_THINK) >> 5;
   sc->pwrgood_ms = hd.bPwrOn2PwrGood * 2;

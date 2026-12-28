@@ -140,6 +140,7 @@ struct fat32_volume {
     int dev;
     int valid;
     int dirty;
+    int io_error;
     struct fat32_volume *next;
 };
 
@@ -169,8 +170,9 @@ static void mark_volume(struct fat32_volume *v, int clean) {
         base = v->fat_copies == 1 ? v->fat_start_sector
                                   : v->fat_base + f * v->fat_size;
         bp = bread(v->dev, base);
-        if (bp->flags & B_ERROR) {
+        if (bp == 0 || (bp->flags & B_ERROR)) {
             brelse(bp);
+            v->io_error = 1;
             return;
         }
         if (v->fat_type == 32) {
@@ -182,7 +184,11 @@ static void mark_volume(struct fat32_volume *v, int clean) {
             entry = clean ? (entry | FAT16_CLNSHUT) : (entry & ~FAT16_CLNSHUT);
             *(ushort*)(bp->data + 2) = (ushort)entry;
         }
-        bwrite(bp);
+        if (bwrite(bp) < 0) {
+            v->io_error = 1;
+            brelse(bp);
+            return;
+        }
         brelse(bp);
     }
 }
@@ -195,51 +201,56 @@ static void fat32_dirty(struct fat32_volume *v) {
 }
 
 // the FSInfo count is advisory
-static void fsinfo_flush(struct fat32_volume *v) {
+static int fsinfo_flush(struct fat32_volume *v) {
     struct buf *bp;
+    int error = 0;
 
     if (v->fat_type != 32 || v->bpb.fs_info == 0 || v->bpb.fs_info == 0xFFFF)
-        return;
+        return 0;
     bp = bread(v->dev, v->bpb.fs_info);
+    if (bp == 0 || (bp->flags & B_ERROR)) {
+        brelse(bp);
+        return -1;
+    }
     if (*(uint*)(bp->data) == 0x41615252 &&
         *(uint*)(bp->data + 484) == 0x61417272) {
         *(uint*)(bp->data + 488) = v->free_clusters;
         *(uint*)(bp->data + 492) = v->next_free;
-        bwrite(bp);
+        error = bwrite(bp);
     }
     brelse(bp);
+    return error;
 }
 
-void fat32_sync(int dev) {
+int fat32_sync(int dev) {
     struct fat32_volume *v = vol(dev);
 
-    if (v != 0)
-        fsinfo_flush(v);
+    return v != 0 && !v->io_error ? fsinfo_flush(v) : -1;
 }
 
-void fat32_quiesce(int dev) {
+int fat32_quiesce(int dev) {
     struct fat32_volume *v = vol(dev);
 
-    if (v != 0) {
-        fsinfo_flush(v);
-        if (v->dirty) {
-            mark_volume(v, 1);
-            v->dirty = 0;
-        }
+    if (v == 0 || fat32_sync(dev) < 0 || bio_sync_device(dev) < 0)
+        return -1;
+    if (v->dirty) {
+        mark_volume(v, 1);
+        if (v->io_error || blockdev_flush(dev) < 0)
+            return -1;
+        v->dirty = 0;
     }
+    return 0;
 }
 
-void fat32_forget(int dev) {
+int fat32_forget(int dev) {
     struct fat32_volume *v = vol(dev);
+    int error;
 
-    if (v != 0) {
-        fsinfo_flush(v);
-        if (v->dirty) {
-            mark_volume(v, 1);
-            v->dirty = 0;
-        }
-        v->valid = 0;
-    }
+    if (v == 0)
+        return -1;
+    error = fat32_quiesce(dev);
+    v->valid = 0;
+    return error;
 }
 
 static uint cluster_to_sector(int dev, uint cluster) {
@@ -252,6 +263,10 @@ static uint cluster_to_sector(int dev, uint cluster) {
 
 static uchar fat_byte(struct fat32_volume *v, uint base, uint off) {
     struct buf *bp = bread(v->dev, base + off / BSIZE);
+    if (bp == 0 || (bp->flags & B_ERROR)) {
+        brelse(bp);
+        return 0xff;
+    }
     uchar c = (uchar)bp->data[off % BSIZE];
 
     brelse(bp);
@@ -261,6 +276,10 @@ static uchar fat_byte(struct fat32_volume *v, uint base, uint off) {
 static void fat_byte_set(struct fat32_volume *v, uint base, uint off, uchar c) {
     struct buf *bp = bread(v->dev, base + off / BSIZE);
 
+    if (bp == 0 || (bp->flags & B_ERROR)) {
+        brelse(bp);
+        return;
+    }
     bp->data[off % BSIZE] = (char)c;
     bdirty(bp);
     brelse(bp);
@@ -271,6 +290,10 @@ static uint fat_get_at(struct fat32_volume *v, uint base, uint c) {
 
     if (v->fat_type == 32) {
         struct buf *bp = bread(v->dev, base + (c * 4) / BSIZE);
+        if (bp == 0 || (bp->flags & B_ERROR)) {
+            brelse(bp);
+            return 0x0FFFFFFF;
+        }
         w = *(uint *)(bp->data + (c * 4) % BSIZE) & 0x0FFFFFFF;
         brelse(bp);
         return w;
@@ -291,6 +314,10 @@ static void fat_put_at(struct fat32_volume *v, uint base, uint c, uint val) {
 
     if (v->fat_type == 32) {
         struct buf *bp = bread(v->dev, base + (c * 4) / BSIZE);
+        if (bp == 0 || (bp->flags & B_ERROR)) {
+            brelse(bp);
+            return;
+        }
         uint *e = (uint *)(bp->data + (c * 4) % BSIZE);
         *e = (*e & 0xF0000000) | (val & 0x0FFFFFFF);
         bdirty(bp);
@@ -350,6 +377,10 @@ static uint alloc_cluster(int dev, int clear) {
             uint sector = cluster_to_sector(dev, c);
             for (uint k = 0; k < v->sectors_per_cluster; k++) {
                 struct buf *dbp = bgetblk(dev, sector + k);
+                if (dbp == 0 || (dbp->flags & B_ERROR)) {
+                    brelse(dbp);
+                    return 0;
+                }
                 memset(dbp->data, 0, BSIZE);
                 bdirty(dbp);
                 brelse(dbp);
@@ -413,6 +444,10 @@ static int root_copy(struct fat32_volume *v, struct uio *uio, uint off, uint n,
         struct buf *bp = bread(v->dev, v->root_sector + off / BSIZE);
         uint sec_off = off % BSIZE, chunk = n > BSIZE - sec_off ? BSIZE - sec_off : n;
 
+        if (bp == 0 || (bp->flags & B_ERROR)) {
+            brelse(bp);
+            return -1;
+        }
         if (uiomove(bp->data + sec_off, chunk, uio) != 0) {
             brelse(bp);
             return tot > 0 ? (int)tot : -1;
@@ -454,14 +489,14 @@ static int fsinfo_believe(struct fat32_volume *v, uint *free_count,
         return -1;
 
     bp = bread(v->dev, v->fat_start_sector);
-    ok = (bp->flags & B_ERROR) == 0;
+    ok = bp != 0 && (bp->flags & B_ERROR) == 0;
     entry = ok ? *(uint*)(bp->data + 4) : 0;
     brelse(bp);
     if (!ok || (entry & FAT32_CLNSHUT) == 0)
         return -1;
 
     bp = bread(v->dev, v->bpb.fs_info);
-    ok = (bp->flags & B_ERROR) == 0 &&
+    ok = bp != 0 && (bp->flags & B_ERROR) == 0 &&
          *(uint*)(bp->data) == 0x41615252 &&
          *(uint*)(bp->data + 484) == 0x61417272 &&
          *(uint*)(bp->data + 508) == 0xAA550000;
@@ -487,13 +522,15 @@ void fat32_init(int dev) {
     for (v = fat_vols; v != 0 && v->valid; v = v->next)
         ;
     if (v == 0) {
-        v = malloc(sizeof(*v), M_DEVBUF, M_WAITOK | M_ZERO);
+        v = malloc(sizeof(*v), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+        if (v == 0)
+            return;
         v->next = fat_vols;
         fat_vols = v;
     }
 
     bp = bread(dev, 0);
-    if ((bp->flags & B_ERROR) || !fat32_taste(bp->data, 0, 0)) {
+    if (bp == 0 || (bp->flags & B_ERROR) || !fat32_taste(bp->data, 0, 0)) {
         brelse(bp);
         return;
     }
@@ -606,6 +643,10 @@ int fat32_read_cluster(int dev, uint cluster, char *buf, uint n) {
     for (uint i = 0; i < v->sectors_per_cluster && n > 0; i++) {
         struct buf *bp = bread(dev, sector + i);
         uint to_read = (n > BSIZE) ? BSIZE : n;
+        if (bp == 0 || (bp->flags & B_ERROR)) {
+            brelse(bp);
+            return -1;
+        }
         memmove(buf, bp->data, to_read);
         brelse(bp);
         buf += to_read;
@@ -1105,6 +1146,10 @@ int fat32_isdirempty(struct inode *dp) {
         uint sector = cluster_to_sector(dev, current_cluster);
         for (uint i = 0; i < v->sectors_per_cluster; i++) {
             struct buf *bp = bread(dp->dev, sector + i);
+            if (bp == 0 || (bp->flags & B_ERROR)) {
+                brelse(bp);
+                return 0;
+            }
             struct fat32_dirent *entries = (struct fat32_dirent*)bp->data;
             for (uint j = 0; j < BSIZE / sizeof(struct fat32_dirent); j++) {
                 if (entries[j].name[0] != 0 && entries[j].name[0] != 0xE5 &&
@@ -1172,6 +1217,10 @@ static int fat32_entry_remove(struct inode *dp, uint off) {
     }
 
     struct buf *bp = bread(dp->dev, sector);
+    if (bp == 0 || (bp->flags & B_ERROR)) {
+        brelse(bp);
+        return -1;
+    }
     struct fat32_dirent *de = (struct fat32_dirent*)(bp->data + sec_off);
 
     uchar sum = shortname_checksum(de->name);
@@ -1228,7 +1277,7 @@ int fat32_truncate_to(struct inode *ip, uint64_t length) {
         return 0;
     }
     if (length > ip->size) {
-        char *blank = page_alloc();
+        char *blank = page_alloc_optional();
         uint at = ip->size;
 
         if (blank == 0)
@@ -1258,7 +1307,7 @@ int fat32_truncate_to(struct inode *ip, uint64_t length) {
         if (!is_eof(rest) && rest != 0)
             free_cluster_chain(ip->dev, rest);
         if ((uint)length % per != 0) {
-            char *blank = page_alloc();
+            char *blank = page_alloc_optional();
             uint off = (uint)length % per, left = per - off;
             if (blank == 0)
                 return -FNU_ERR_NOMEMORY;
@@ -1452,6 +1501,10 @@ void fat32_iupdate(struct inode *ip) {
     }
 
     struct buf *bp = bread(ip->dev, sector);
+    if (bp == 0 || (bp->flags & B_ERROR)) {
+        brelse(bp);
+        return;
+    }
     struct fat32_dirent *de = (struct fat32_dirent*)(bp->data + sec_off);
     struct fat32_dirent was = *de;
 
@@ -1504,6 +1557,10 @@ static uint pcbmap(struct inode *ip, uint want, int extend) {
                 if (bp != 0)
                     brelse(bp);
                 bp = bread(ip->dev, s);
+                if (bp == 0 || (bp->flags & B_ERROR)) {
+                    brelse(bp);
+                    return 0x0FFFFFFF;
+                }
                 sector = s;
             }
             next = *(uint *)(bp->data + (cluster * 4) % BSIZE) & 0x0FFFFFFF;
@@ -1559,6 +1616,10 @@ int fat32_read_uio(struct inode *ip, struct uio *uio) {
             uint sec_rem = BSIZE - sec_off;
             uint chunk = (to_read > sec_rem) ? sec_rem : to_read;
 
+            if (bp == 0 || (bp->flags & B_ERROR)) {
+                brelse(bp);
+                return tot > 0 ? (int)tot : -1;
+            }
             if (uiomove(bp->data + sec_off, chunk, uio) != 0) {
                 brelse(bp);
                 return tot > 0 ? (int)tot : -1;
@@ -1594,7 +1655,7 @@ int fat32_write_uio(struct inode *ip, struct uio *uio) {
 
     if (v == 0)
         return 0;
-    if (!v->valid)
+    if (!v->valid || v->io_error)
         return -1;
     if (fixed_root(v, ip)) {
         int r = root_copy(v, uio, off, n, 1);
@@ -1628,9 +1689,17 @@ int fat32_write_uio(struct inode *ip, struct uio *uio) {
                 bp = bgetblk(ip->dev, sector + i);
             } else if (ip->type != FNU_TYPE_DIR && pos - sec_off >= ip->size) {
                 bp = bgetblk(ip->dev, sector + i);
+                if (bp == 0 || (bp->flags & B_ERROR)) {
+                    brelse(bp);
+                    return tot > 0 ? (int)tot : -1;
+                }
                 memset(bp->data, 0, BSIZE);
             } else {
                 bp = bread(ip->dev, sector + i);
+            }
+            if (bp == 0 || (bp->flags & B_ERROR)) {
+                brelse(bp);
+                return tot > 0 ? (int)tot : -1;
             }
             if (uiomove(bp->data + sec_off, chunk, uio) != 0) {
                 brelse(bp);
@@ -1638,8 +1707,8 @@ int fat32_write_uio(struct inode *ip, struct uio *uio) {
             }
             if (chunk == BSIZE)
                 bp->flags |= B_AGE;
-            bdirty(bp);
-            brelse(bp);
+            if (bdwrite(bp) < 0)
+                return -1;
 
             pos += chunk;
             n -= chunk;

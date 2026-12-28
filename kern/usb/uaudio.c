@@ -635,11 +635,17 @@ static int uaudio_attach(struct usb_attach_arg *uaa) {
   if (find_stream(dev, uaa->iface, &st) < 0)
     return -1;
   if (first) {
-    sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+    sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+    if (sc == 0)
+      return -1;
     mtx_init(&sc->lock, "uaudio");
     initsleeplock(&sc->stream, "uaudiostream");
     sc->dev = dev;
     sc->unit = alloc_unr(&ua.units);
+    if (sc->unit < 0) {
+      free(sc, M_DEVBUF);
+      return -1;
+    }
     snprintf(sc->name, sizeof(sc->name), "audio%d", sc->unit);
   } else if (st.in ? sc->record.present : sc->play.present)
     return -1;

@@ -23,7 +23,9 @@ int alloc_unr(struct unrhdr *uh) {
       }
     n = uh->n;
     mtx_leave(&uh->lock);
-    grown = malloc((size_t)n * 2 + 8, M_DEVBUF, M_WAITOK | M_ZERO);
+    grown = malloc((size_t)n * 2 + 8, M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+    if (grown == 0)
+      return -1;
     mtx_enter(&uh->lock);
     if (uh->n != n) {
       mtx_leave(&uh->lock);

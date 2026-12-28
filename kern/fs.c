@@ -199,7 +199,7 @@ struct inode *iget(uint dev, uint inum) {
       }
       icache.numvnodes++;
       mtx_leave(&icache.lock);
-      if ((fresh = malloc(sizeof(*fresh), M_VNODE, M_WAITOK | M_ZERO)) == 0) {
+      if ((fresh = malloc(sizeof(*fresh), M_VNODE, M_WAITOK | M_CANFAIL | M_ZERO)) == 0) {
         mtx_enter(&icache.lock);
         icache.numvnodes--;
         mtx_leave(&icache.lock);

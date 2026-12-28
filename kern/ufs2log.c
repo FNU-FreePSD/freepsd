@@ -270,8 +270,10 @@ uint64_t ulog_room(struct ulog *l) { return l->area; }
 int ulog_revoke(struct ulog *l, uint64_t sector, uint bytes) {
   if (l->nrv == l->rvcap) {
     uint cap = l->rvcap == 0 ? 64 : l->rvcap * 2;
-    struct revoke *n = malloc(cap * sizeof(*n), M_UFS, M_WAITOK);
+    struct revoke *n = malloc(cap * sizeof(*n), M_UFS, M_WAITOK | M_CANFAIL);
 
+    if (n == 0)
+      return -1;
     if (l->nrv > 0)
       memmove(n, l->rv, l->nrv * sizeof(*n));
     if (l->rv != 0)
@@ -297,8 +299,7 @@ int ulog_commit(struct ulog *l, const uint32_t *orphans, uint norphans) {
             need, l->area);
     return -1;
   }
-  bio_flush_device(l->at.dev.device);
-  if (blockdev_flush(l->at.dev.device) < 0)
+  if (bio_sync_device(l->at.dev.device) < 0)
     return -1;
   if (!l->live || ring_used(l) + need >= l->area) {
     l->tail = l->head;
@@ -388,9 +389,15 @@ struct ulog *ulog_open(const struct ulog_place *at) {
 
   if (at->size <= ULOG_AREA + 4 * ULOG_BLK || cap == 0)
     return 0;
-  l = malloc(sizeof(*l), M_UFS, M_WAITOK | M_ZERO);
+  l = malloc(sizeof(*l), M_UFS, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (l == 0)
+    return 0;
   l->at = *at;
-  l->at.ext = malloc(at->next * sizeof(*at->ext), M_UFS, M_WAITOK);
+  l->at.ext = malloc(at->next * sizeof(*at->ext), M_UFS, M_WAITOK | M_CANFAIL);
+  if (l->at.ext == 0) {
+    free(l, M_UFS);
+    return 0;
+  }
   memmove(l->at.ext, at->ext, at->next * sizeof(*at->ext));
   l->area = ring_area(at);
   if (hdr_read(at, b, &h) >= 0)
@@ -413,26 +420,26 @@ struct ulog *ulog_open(const struct ulog_place *at) {
 void ulog_abandon(struct ulog *l) {
   struct buf *b;
 
-  while ((b = l->pins.first) != 0) {
-    acquiresleep(&b->lock);
-    bunpin(b);
-    releasesleep(&b->lock);
-  }
+  while ((b = l->pins.first) != 0)
+    bio_discard_pinned(b);
   l->live = 0;
   ulog_close(l);
 }
 
-void ulog_close(struct ulog *l) {
+int ulog_close(struct ulog *l) {
+  int error = 0;
+
   if (l->live) {
     l->live = 0;
     l->tail = l->head = 0;
-    hdr_write(l);
+    error = hdr_write(l);
   }
   if (l->rv != 0)
     free(l->rv, M_UFS);
   free(l->stage, M_UFS);
   free(l->at.ext, M_UFS);
   free(l, M_UFS);
+  return error;
 }
 
 // REPLAY
@@ -445,8 +452,10 @@ static void *grow(void *v, uint *cap, uint used, uint size) {
 
   if (used < *cap)
     return v;
-  *cap = *cap == 0 ? 32 : *cap * 2;
-  n = malloc((uint64_t)*cap * size, M_UFS, M_WAITOK);
+  uint next = *cap == 0 ? 32 : *cap * 2;
+  if (next <= *cap || (n = malloc((uint64_t)next * size, M_UFS, M_WAITOK | M_CANFAIL)) == 0)
+    return 0;
+  *cap = next;
   if (used > 0)
     memmove(n, v, (uint64_t)used * size);
   if (v != 0)
@@ -594,7 +603,10 @@ static int log_scan(const struct ulog_place *at, struct scan *s) {
           break;
       } else if (type == LR_REVOKE) {
         for (i = 0; i < count; i++) {
-          s->rv = grow(s->rv, &s->rvcap, s->nrv, sizeof(*s->rv));
+          void *grown = grow(s->rv, &s->rvcap, s->nrv, sizeof(*s->rv));
+          if (grown == 0)
+            goto nomem;
+          s->rv = grown;
           s->rv[s->nrv].sector = get64(b + LR_HDR + i * 16);
           s->rv[s->nrv].bytes = get32(b + LR_HDR + i * 16 + 8);
           s->rv[s->nrv].seq = seq;
@@ -604,7 +616,10 @@ static int log_scan(const struct ulog_place *at, struct scan *s) {
         if (get32(b + LR_FLAGS) & LR_FIRST)
           npend = 0;
         for (i = 0; i < count; i++) {
-          pend = grow(pend, &pendcap, npend, sizeof(*pend));
+          void *grown = grow(pend, &pendcap, npend, sizeof(*pend));
+          if (grown == 0)
+            goto nomem;
+          pend = grown;
           pend[npend++] = get32(b + LR_HDR + i * 4);
         }
       }
@@ -615,7 +630,10 @@ static int log_scan(const struct ulog_place *at, struct scan *s) {
       s->nrv = keep;
       break;
     }
-    s->tx = grow(s->tx, &s->txcap, s->ntx, sizeof(*s->tx));
+    void *grown = grow(s->tx, &s->txcap, s->ntx, sizeof(*s->tx));
+    if (grown == 0)
+      goto nomem;
+    s->tx = grown;
     s->tx[s->ntx].pos = start;
     s->tx[s->ntx].seq = seq;
     s->ntx++;
@@ -634,6 +652,9 @@ static int log_scan(const struct ulog_place *at, struct scan *s) {
   if (pend != 0)
     free(pend, M_UFS);
   return s->ntx > 0 ? ULOG_REPLAYED : ULOG_CLEAN;
+nomem:
+  free(pend, M_UFS);
+  return -1;
 }
 
 static int log_walk(const struct ulog_place *at, struct scan *s,
@@ -726,6 +747,7 @@ struct ulog_overlay {
   struct buf io;
   uchar *mem;
   uint ref, gone;
+  int failed;
   struct ulog_overlay *next;
 };
 
@@ -736,7 +758,10 @@ static int ovl_add(const struct ulog_place *at __unused, struct scan *s __unused
                    uint bytes, uint64_t data, void *arg) {
   struct ulog_overlay *o = arg;
 
-  o->e = grow(o->e, &o->cap, o->n, sizeof(*o->e));
+  void *grown = grow(o->e, &o->cap, o->n, sizeof(*o->e));
+  if (grown == 0)
+    return -1;
+  o->e = grown;
   o->e[o->n].sector = sector;
   o->e[o->n].nsect = bytes / ULOG_BLK;
   o->e[o->n].pos = data;
@@ -753,9 +778,18 @@ struct ulog_overlay *ulog_overlay_open(const struct ulog_place *at) {
     scan_free(&s);
     return 0;
   }
-  o = malloc(sizeof(*o), M_UFS, M_WAITOK | M_ZERO);
+  o = malloc(sizeof(*o), M_UFS, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (o == 0) {
+    scan_free(&s);
+    return 0;
+  }
   o->at = *at;
-  o->at.ext = malloc((uint64_t)at->next * sizeof(*at->ext), M_UFS, M_WAITOK);
+  o->at.ext = malloc((uint64_t)at->next * sizeof(*at->ext), M_UFS, M_WAITOK | M_CANFAIL);
+  if (o->at.ext == 0) {
+    scan_free(&s);
+    free(o, M_UFS);
+    return 0;
+  }
   for (i = 0; i < at->next; i++)
     o->at.ext[i] = at->ext[i];
   o->area = s.area;
@@ -843,17 +877,21 @@ static int ovl_sector(struct ulog_overlay *o, uint64_t pos, uchar *dst) {
   return 0;
 }
 
-void ulog_overlay_read(uint dev, uint64_t blockno, uint nblk, uchar *data) {
+int ulog_overlay_read(uint dev, uint64_t blockno, uint nblk, uchar *data) {
   struct ulog_overlay *o = ovl_get(dev);
   uint64_t first, k;
   uchar *settled;
-  int i;
+  int i, error = 0;
 
   if (o == 0)
-    return;
+    return 0;
   first = o->at.dev.first_lba;
-  settled = malloc((nblk + 7) / 8, M_UFS, M_WAITOK | M_ZERO);
+  settled = malloc((nblk + 7) / 8, M_UFS, M_WAITOK | M_CANFAIL | M_ZERO);
   acquiresleep(&o->lock);
+  if (settled == 0 || o->failed) {
+    error = -1;
+    goto out;
+  }
   for (i = (int)o->n - 1; i >= 0; i--) {
     const struct ovl_ent *e = &o->e[i];
     uint64_t lo = first + e->sector, hi = lo + e->nsect;
@@ -873,12 +911,14 @@ void ulog_overlay_read(uint dev, uint64_t blockno, uint nblk, uchar *data) {
       if (e->pos != NOWHERE &&
           ovl_sector(o, (e->pos + (k - first - e->sector) * ULOG_BLK) % o->area,
                      data + at * BSIZE) < 0)
-        printf("UFS2: the log could not be read for block %lu\n", k);
+        error = -1;
     }
   }
+out:
   releasesleep(&o->lock);
   free(settled, M_UFS);
   ovl_put(o);
+  return error;
 }
 
 void ulog_overlay_write(uint dev, uint64_t blockno, uint nblk) {
@@ -896,7 +936,14 @@ void ulog_overlay_write(uint dev, uint64_t blockno, uint nblk) {
       break;
   }
   if (i < o->n && blockno >= o->at.dev.first_lba) {
-    o->e = grow(o->e, &o->cap, o->n, sizeof(*o->e));
+    void *grown = grow(o->e, &o->cap, o->n, sizeof(*o->e));
+    if (grown == 0) {
+      o->failed = 1;
+      releasesleep(&o->lock);
+      ovl_put(o);
+      return;
+    }
+    o->e = grown;
     o->e[o->n].sector = blockno - o->at.dev.first_lba;
     o->e[o->n].nsect = nblk;
     o->e[o->n].pos = NOWHERE;

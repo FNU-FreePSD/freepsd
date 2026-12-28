@@ -30,19 +30,24 @@ int vfs_slots(void) {
 }
 
 // VFS_GROW
-static void grow(void) {
+static int grow(void) {
   struct vfs_mount **v, **old = 0, *slab;
   int i, n;
 
   n = vfs_slots();
-  v = malloc((size_t)(n + VFS_GROW) * sizeof(*v), M_MOUNT, M_WAITOK);
-  slab = malloc(VFS_GROW * sizeof(*slab), M_MOUNT, M_WAITOK | M_ZERO);
+  v = malloc((size_t)(n + VFS_GROW) * sizeof(*v), M_MOUNT, M_WAITOK | M_CANFAIL);
+  slab = malloc(VFS_GROW * sizeof(*slab), M_MOUNT, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (v == 0 || slab == 0) {
+    free(v, M_MOUNT);
+    free(slab, M_MOUNT);
+    return -1;
+  }
   mtx_enter(&mtab.lock);
   if (mtab.n != n) {
     mtx_leave(&mtab.lock);
     free(v, M_MOUNT);
     free(slab, M_MOUNT);
-    return;
+    return 0;
   }
   for (i = 0; i < n; i++)
     v[i] = mtab.m[i];
@@ -54,6 +59,7 @@ static void grow(void) {
   mtx_leave(&mtab.lock);
   if (old != 0)
     free(old, M_MOUNT);
+  return 0;
 }
 
 int vfs_mount_add(struct vfs_mount *m) {
@@ -81,7 +87,8 @@ int vfs_mount_add(struct vfs_mount *m) {
     if (i < mtab.n)
       break;
     mtx_leave(&mtab.lock);
-    grow();
+    if (grow() < 0)
+      return -1;
   }
   e = mtab.m[i];
   *e = *m;
@@ -92,16 +99,15 @@ int vfs_mount_add(struct vfs_mount *m) {
   return 0;
 }
 
-static void vfs_letgo(struct vfs_mount *m) {
-  if (m->op->unmount != 0)
-    m->op->unmount(m);
+static int vfs_letgo(struct vfs_mount *m) {
+  return m->op->unmount != 0 ? m->op->unmount(m) : 0;
 }
 
 int vfs_unmount_at(uint cover_dev, uint cover_inum) {
-  int i, found = -1;
+  int i, found = FNU_ERR_INVALID;
 
   if (cover_inum == 0)
-    return -1;
+    return FNU_ERR_INVALID;
   mtx_enter(&mtab.lock);
   for (i = 0; i < mtab.n; i++)
     if (mtab.m[i]->used && mtab.m[i]->cover_dev == cover_dev &&
@@ -109,10 +115,9 @@ int vfs_unmount_at(uint cover_dev, uint cover_inum) {
       struct vfs_mount *e = mtab.m[i];
 
       mtx_leave(&mtab.lock);
-      vfs_letgo(e);
+      found = vfs_letgo(e) < 0 ? FNU_ERR_IO : 0;
       mtx_enter(&mtab.lock);
       e->used = 0;
-      found = 0;
       mtx_leave(&mtab.lock);
       blockdev_released(e->dev);
       return found;
@@ -181,17 +186,13 @@ const struct vfs_mount *vfs_root(void) {
 
 int vfs_sync_dev(uint dev) {
   const struct vfs_mount *m = vfs_on_dev(dev);
-  int written;
-
-  if (m != 0 && !m->readonly && m->op->sync != 0)
-    m->op->sync(m);
-  written = bio_flush_device(dev);
-  blockdev_flush(dev);
-  return written;
+  if (m != 0 && !m->readonly && m->op->sync != 0 && m->op->sync(m) < 0)
+    return -1;
+  return bio_sync_device(dev);
 }
 
 int vfs_sync(void) {
-  int i;
+  int i, error = 0;
 
   for (i = 0; i < vfs_slots(); i++) {
     struct vfs_mount *e;
@@ -203,9 +204,14 @@ int vfs_sync(void) {
       continue;
     }
     mtx_leave(&mtab.lock);
-    e->op->sync(e);
+    if (e->op->sync(e) < 0)
+      error = -1;
   }
-  return bio_flush();
+  if (bio_flush() < 0)
+    error = -1;
+  if (blockdev_flush_all() < 0)
+    error = -1;
+  return error;
 }
 
 void vfs_dismount_all(void) {
@@ -244,7 +250,8 @@ int vfs_update(uint dev, int flags) {
     if (ro) {
       if (!(flags & FNU_MNT_FORCE) && fs_dev_writers(dev))
         return FNU_ERR_BUSY;
-      vfs_sync_dev(dev);
+      if (vfs_sync_dev(dev) < 0)
+        return FNU_ERR_IO;
       e->readonly = 1;
       if (e->op->update(e, FNU_MNT_RDONLY) < 0) {
         e->readonly = 0;

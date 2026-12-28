@@ -69,8 +69,10 @@ int iovec_copyin(uint64_t uiov, struct kiovec **iovp, struct kiovec *aiov,
   if (cnt <= 0 || cnt > UIO_MAXIOV)
     return FNU_ERR_INVALID;
   iov = cnt > UIO_SMALLIOV
-            ? malloc((size_t)cnt * sizeof(*iov), M_IOV, M_WAITOK)
+            ? malloc((size_t)cnt * sizeof(*iov), M_IOV, M_WAITOK | M_CANFAIL)
             : aiov;
+  if (iov == 0)
+    return FNU_ERR_NOMEMORY;
   *iovp = iov;
   if (copyin(curproc->p_p->pgdir, iov, (uintptr_t)uiov,
              (size_t)cnt * sizeof(*iov)) < 0)

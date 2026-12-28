@@ -2,6 +2,7 @@
 #include "buf.h"
 #include "defs.h"
 #include "devfs.h"
+#include "disk_latency.h"
 #include "inc/abi.h"
 #include "inc/stat.h"
 #include "fs.h"
@@ -170,15 +171,18 @@ int blockdev_flush(uint device) {
   return d->flush != 0 ? d->flush(minor(device)) : 0;
 }
 
-void blockdev_flush_all(void) {
+int blockdev_flush_all(void) {
   uint maj, unit, dev;
+  int error = 0;
 
   for (maj = 1; maj < NBLOCKMAJOR; maj++)
     for (unit = 0; bdevsw[maj] != 0 && unit < bdevsw[maj]->units; unit++) {
       dev = makedev(maj, unit);
-      if (bdevsw[maj]->flush != 0 && blockdev_device_size(dev) != 0)
-        bdevsw[maj]->flush(unit);
+      if (bdevsw[maj]->flush != 0 && blockdev_device_size(dev) != 0 &&
+          bdevsw[maj]->flush(unit) < 0)
+        error = -1;
     }
+  return error;
 }
 
 // a gone device keeps its number, or the next disk inherits its mounts.
@@ -235,7 +239,11 @@ void blockdev_rw(struct buf *b) {
     msleep(&gate.stalled, &gate.lock, PRIBIO, "bdevstall", 0);
   gate.inflight++;
   mtx_leave(&gate.lock);
+  // Partition strategies forward to the parent via blockdev_rw().
+  struct disk_sample sample = disk_latency_begin(b->dev);
   d->strategy(b);
+  disk_latency_end(sample, flags & B_DIRTY ? DISK_WRITE : DISK_READ,
+                   b->flags & B_ERROR);
   mtx_enter(&gate.lock);
   if (--gate.inflight == 0 && gate.stalled)
     wakeup(&gate.inflight);
@@ -244,8 +252,10 @@ void blockdev_rw(struct buf *b) {
     return;
   if (flags & B_DIRTY)
     ulog_overlay_write(b->dev, b->blockno, bufcount(b) / BSIZE);
-  else
-    ulog_overlay_read(b->dev, b->blockno, bufcount(b) / BSIZE, bufdata(b));
+  else if (ulog_overlay_read(b->dev, b->blockno, bufcount(b) / BSIZE, bufdata(b)) < 0) {
+    b->flags &= ~B_VALID;
+    b->flags |= B_ERROR;
+  }
 }
 
 static int volume_read(const struct blockdev *volume, uint64_t offset,
@@ -272,7 +282,7 @@ static int volume_read(const struct blockdev *volume, uint64_t offset,
       count = length;
     absolute_lba = volume->first_lba + offset / FNU_BLOCKDEV_SECTOR_SIZE;
     buffer = bread(volume->device, absolute_lba);
-    if (buffer->flags & B_ERROR) {
+    if (buffer == 0 || (buffer->flags & B_ERROR)) {
       brelse(buffer);
       return -1;
     }
@@ -313,14 +323,15 @@ static int volume_write(const struct blockdev *volume, uint64_t offset,
     buffer = count == FNU_BLOCKDEV_SECTOR_SIZE
                  ? bgetblk(volume->device, absolute_lba)
                  : bread(volume->device, absolute_lba);
-    if (buffer->flags & B_ERROR) {
+    if (buffer == 0 || (buffer->flags & B_ERROR)) {
       brelse(buffer);
       return -1;
     }
     memmove(buffer->data + in_sector, in, count);
     if (age && count == FNU_BLOCKDEV_SECTOR_SIZE)
       buffer->flags |= B_AGE;
-    bdwrite(buffer);
+    if (bdwrite(buffer) < 0)
+      return -1;
     in += count;
     offset += count;
     length -= count;
@@ -351,7 +362,10 @@ void blockdev_publish_as(uint device, const char *name) {
     return;
   if (devfs_lookup(DEVFS_ROOT_INO, name, 0) == 0)
     return;
-  devfs_add(name, FNU_TYPE_DISK, (short)major(device), (short)minor(device), 0640);
+  if (devfs_add(name, FNU_TYPE_DISK, (short)major(device), (short)minor(device), 0640) == 0)
+    return;
+  if (!partition_is(device))
+    disk_latency_attach(device, name);
   printf("%s: %s, %d MB%s\n", name, blockdev_driver_name(device),
           (uint)(blockdev_device_size(device) / 2048),
           blockdev_removable(device) ? ", removable" : "");
@@ -394,6 +408,7 @@ void blockdev_withdraw(uint device) {
   serno_forget(device);
   if (blockdev_name(device, name, sizeof(name)) < 0)
     return;
+  disk_latency_detach(device);
   devfs_remove(name);
   hotplug_detach(FNU_DEVCLASS_DISK, name, 0, device);
 }
@@ -411,11 +426,9 @@ void blockdev_publish_all(void) {
 }
 
 // THE RAW DEVICE
-#define STAGE_N 8
-
 static struct {
   struct mutex lock;
-  char *buf[STAGE_N];
+  char *buf[MAXCPU];
   int ready;
 } stage;
 
@@ -423,7 +436,7 @@ void blockdev_stage_init(void) {
   int i;
 
   mtx_init(&stage.lock, "blkstage");
-  for (i = 0; i < STAGE_N; i++)
+  for (i = 0; i < ncpus && (uint64_t)(i + 1) * MAXPHYS <= bio_capacity(); i++)
     if ((stage.buf[i] = (char *)contig_alloc(MAXPHYS)) == 0)
       break;
   stage.ready = i;
@@ -465,107 +478,65 @@ static void stage_put(char *p, int size) {
   mtx_leave(&stage.lock);
 }
 
-int blockdev_read_uio(const struct blockdev *volume, struct uio *uio) {
+// Only stage_get() supplies the physically contiguous DMA storage.
+static int transfer_stage(const struct blockdev *volume, uint64_t offset,
+                          char *buf, uint length, int write) {
+  uint most = blockdev_maxphys(volume->device) / FNU_BLOCKDEV_SECTOR_SIZE;
+
+  while (length >= FNU_BLOCKDEV_SECTOR_SIZE &&
+         offset % FNU_BLOCKDEV_SECTOR_SIZE == 0) {
+    uint run = length / FNU_BLOCKDEV_SECTOR_SIZE;
+    uint64_t sector = offset / FNU_BLOCKDEV_SECTOR_SIZE;
+
+    if (run > most)
+      run = most;
+    if (sector >= volume->sector_count || run > volume->sector_count - sector)
+      return -1;
+    if (bio_transfer_stage(volume->device, volume->first_lba + sector, run,
+                           (uchar *)buf, write) < 0)
+      return -1;
+    buf += run * FNU_BLOCKDEV_SECTOR_SIZE;
+    offset += run * FNU_BLOCKDEV_SECTOR_SIZE;
+    length -= run * FNU_BLOCKDEV_SECTOR_SIZE;
+  }
+  if (length == 0)
+    return 0;
+  return write ? blockdev_write(volume, offset, buf, length)
+               : blockdev_read(volume, offset, buf, length);
+}
+
+static int blockdev_transfer_uio(const struct blockdev *volume, struct uio *uio,
+                                 int write) {
   char *buf;
   int size, r = 0;
 
-  if (volume == 0)
-    return -1;
-  if ((buf = stage_get(&size)) == 0)
+  if (volume == 0 || (buf = stage_get(&size)) == 0)
     return -1;
   while (uio->uio_resid > 0) {
-    size_t chunk = uio->uio_resid > (size_t)size ? (size_t)size
-                                                 : uio->uio_resid;
+    size_t chunk = uio->uio_resid > (size_t)size ? (size_t)size : uio->uio_resid;
     uint64_t at = uio->uio_offset;
 
-    if ((r = blockdev_read_raw(volume, at, buf, (uint)chunk)) != 0)
+    if (write && uiomove(buf, chunk, uio) != 0) {
+      r = -1;
       break;
-    if (uiomove(buf, chunk, uio) != 0) {
+    }
+    if ((r = transfer_stage(volume, at, buf, (uint)chunk, write)) != 0)
+      break;
+    if (!write && uiomove(buf, chunk, uio) != 0) {
       r = -1;
       break;
     }
   }
   stage_put(buf, size);
   return r;
+}
+
+int blockdev_read_uio(const struct blockdev *volume, struct uio *uio) {
+  return blockdev_transfer_uio(volume, uio, 0);
 }
 
 int blockdev_write_uio(const struct blockdev *volume, struct uio *uio) {
-  char *buf;
-  int size, r = 0;
-
-  if (volume == 0)
-    return -1;
-  if ((buf = stage_get(&size)) == 0)
-    return -1;
-  while (uio->uio_resid > 0) {
-    size_t chunk = uio->uio_resid > (size_t)size ? (size_t)size
-                                                 : uio->uio_resid;
-    uint64_t at = uio->uio_offset;
-
-    if (uiomove(buf, chunk, uio) != 0) {
-      r = -1;
-      break;
-    }
-    if ((r = blockdev_write_raw(volume, at, buf, (uint)chunk)) != 0)
-      break;
-  }
-  stage_put(buf, size);
-  return r;
-}
-
-int blockdev_read_raw(const struct blockdev *volume, uint64_t offset, void *dst,
-                      uint length) {
-  char *out = dst;
-  uint most;
-
-
-  if (volume == 0 || dst == 0)
-    return -1;
-  most = blockdev_maxphys(volume->device) / FNU_BLOCKDEV_SECTOR_SIZE;
-  while (most != 0 && length >= FNU_BLOCKDEV_SECTOR_SIZE &&
-         offset % FNU_BLOCKDEV_SECTOR_SIZE == 0) {
-    uint run = length / FNU_BLOCKDEV_SECTOR_SIZE;
-
-    if (run > most)
-      run = most;
-    if (offset / FNU_BLOCKDEV_SECTOR_SIZE + run > volume->sector_count)
-      return -1;
-    if (bio_read_run(volume->device,
-                     volume->first_lba + offset / FNU_BLOCKDEV_SECTOR_SIZE,
-                     run, (uchar *)out) < 0)
-      return -1;
-    out += run * FNU_BLOCKDEV_SECTOR_SIZE;
-    offset += run * FNU_BLOCKDEV_SECTOR_SIZE;
-    length -= run * FNU_BLOCKDEV_SECTOR_SIZE;
-  }
-  return length == 0 ? 0 : blockdev_read(volume, offset, out, length);
-}
-
-int blockdev_write_raw(const struct blockdev *volume, uint64_t offset,
-                       const void *src, uint length) {
-  const char *in = src;
-  uint most;
-
-  if (volume == 0 || src == 0)
-    return -1;
-  most = blockdev_maxphys(volume->device) / FNU_BLOCKDEV_SECTOR_SIZE;
-  while (most != 0 && length >= FNU_BLOCKDEV_SECTOR_SIZE &&
-         offset % FNU_BLOCKDEV_SECTOR_SIZE == 0) {
-    uint run = length / FNU_BLOCKDEV_SECTOR_SIZE;
-
-    if (run > most)
-      run = most;
-    if (offset / FNU_BLOCKDEV_SECTOR_SIZE + run > volume->sector_count)
-      return -1;
-    if (bio_write_run(volume->device,
-                      volume->first_lba + offset / FNU_BLOCKDEV_SECTOR_SIZE,
-                      run, (const uchar *)in) < 0)
-      return -1;
-    in += run * FNU_BLOCKDEV_SECTOR_SIZE;
-    offset += run * FNU_BLOCKDEV_SECTOR_SIZE;
-    length -= run * FNU_BLOCKDEV_SECTOR_SIZE;
-  }
-  return length == 0 ? 0 : blockdev_write(volume, offset, in, length);
+  return blockdev_transfer_uio(volume, uio, 1);
 }
 
 int blockdev_read(const struct blockdev *volume, uint64_t offset, void *dst,
@@ -595,7 +566,7 @@ static int volume_read_uio(const struct blockdev *volume, uint64_t offset,
       count = length;
     buffer = bread(volume->device,
                    volume->first_lba + offset / FNU_BLOCKDEV_SECTOR_SIZE);
-    if (buffer->flags & B_ERROR) {
+    if (buffer == 0 || (buffer->flags & B_ERROR)) {
       brelse(buffer);
       return -1;
     }
@@ -631,7 +602,7 @@ static int volume_write_uio(const struct blockdev *volume, uint64_t offset,
     lba = volume->first_lba + offset / FNU_BLOCKDEV_SECTOR_SIZE;
     buffer = count == FNU_BLOCKDEV_SECTOR_SIZE ? bgetblk(volume->device, lba)
                                               : bread(volume->device, lba);
-    if (buffer->flags & B_ERROR) {
+    if (buffer == 0 || (buffer->flags & B_ERROR)) {
       brelse(buffer);
       return -1;
     }
@@ -641,7 +612,8 @@ static int volume_write_uio(const struct blockdev *volume, uint64_t offset,
     }
     if (age && count == FNU_BLOCKDEV_SECTOR_SIZE)
       buffer->flags |= B_AGE;
-    bdwrite(buffer);
+    if (bdwrite(buffer) < 0)
+      return -1;
     offset += count;
     length -= count;
   }

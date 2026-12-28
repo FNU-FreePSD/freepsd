@@ -151,14 +151,25 @@ static struct blockdrv umass_blockdrv = {
 };
 
 static struct umass_softc *umass_new(struct umass_softc *bus) {
-  struct umass_softc *sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+  struct umass_softc *sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc == 0)
+    return 0;
 
   sc->refs = 1;
   sc->in_use = 1;
   sc->unit = alloc_unr(&um.units);
+  if (sc->unit < 0) {
+    free(sc, M_DEVBUF);
+    return 0;
+  }
   if (bus == 0) {
     sc->bus = sc;
     sc->busunit = alloc_unr(&um.buses);
+    if (sc->busunit < 0) {
+      free_unr(&um.units, sc->unit);
+      free(sc, M_DEVBUF);
+      return 0;
+    }
     snprintf(sc->name, sizeof(sc->name), "umass%d", sc->busunit);
     initsleeplock(&sc->lock, "umass");
   } else {
@@ -249,37 +260,28 @@ static void umass_unit_release(uint unit) {
     free_unr(&um.units, (int)unit);
 }
 
-static int bus_units(struct umass_softc *bus, struct umass_softc ***out) {
-  struct umass_softc *sc, **v;
-  int n = 0, i = 0;
+// Include the bus unit last. Detach must work even when no heap is available.
+static int bus_units(struct umass_softc *bus, struct umass_softc **v) {
+  struct umass_softc *sc;
+  int i = 0;
 
   mtx_enter(&um.lock);
-  for (sc = um.list; sc != 0; sc = sc->next)
-    if (sc->bus == bus)
-      n++;
-  mtx_leave(&um.lock);
-  v = malloc(((size_t)n + 1) * sizeof(*v), M_TEMP, M_WAITOK);
-  mtx_enter(&um.lock);
-  for (sc = um.list; sc != 0 && i < n; sc = sc->next)
+  for (sc = um.list; sc != 0 && i < UMASS_MAX_LUN; sc = sc->next)
     if (sc->bus == bus && sc != bus) {
       sc->refs++;
       v[i++] = sc;
     }
-  if (bus->in_use && i < n) {
+  if (bus->in_use) {
     bus->refs++;
     v[i++] = bus;
   }
   mtx_leave(&um.lock);
-  *out = v;
   return i;
 }
 
 static void units_rele(struct umass_softc **v, int n) {
-  int i;
-
-  for (i = 0; i < n; i++)
+  for (int i = 0; i < n; i++)
     umass_rele(v[i]);
-  free(v, M_TEMP);
 }
 
 // BULK ONLY TRANSPORT
@@ -856,12 +858,12 @@ static void open_pipes(struct umass_softc *sc, struct usb_device *dev, int ifidx
 
 static int rebind(struct usb_attach_arg *uaa, struct umass_softc *bus) {
   struct usb_device *dev = uaa->dev;
-  struct umass_softc **v;
+  struct umass_softc *v[UMASS_MAX_LUN + 1];
   int n, i, same;
 
   open_pipes(bus, dev, iface_index(dev, uaa->iface));
   acquiresleep(&bus->lock);
-  n = bus_units(bus, &v);
+  n = bus_units(bus, v);
   same = bus->in.open && bus->out.open;
   for (i = 0; i < n; i++) {
     v[i]->dev = dev;
@@ -901,6 +903,8 @@ static int umass_attach(struct usb_attach_arg *uaa) {
       return 0;
   }
   sc = umass_new(0);
+  if (sc == 0)
+    return -1;
   sc->vendor = uaa->vendor;
   sc->product = uaa->product;
   sc->quirks = usbd_quirks(dev);
@@ -937,6 +941,8 @@ static int umass_attach(struct usb_attach_arg *uaa) {
   }
   for (i = 1; i <= (int)max_lun; i++) {
     other = umass_new(sc);
+    if (other == 0)
+      break;
     other->lun = i;
     if (umass_attach_lun(other) < 0)
       umass_remove(other);
@@ -995,13 +1001,13 @@ static void umass_media_lun(struct umass_softc *sc) {
 }
 
 static void umass_media(struct usb_device *dev, void *softc) {
-  struct umass_softc **v;
+  struct umass_softc *v[UMASS_MAX_LUN + 1];
   int n, i;
 
   (void)dev;
   if (umass_major == 0)
     return;
-  n = bus_units(softc, &v);
+  n = bus_units(softc, v);
   for (i = 0; i < n; i++)
     umass_media_lun(v[i]);
   units_rele(v, n);
@@ -1029,11 +1035,11 @@ static void umass_woke(void) {
 }
 
 static void umass_detach(struct usb_device *dev, void *softc) {
-  struct umass_softc *bus = softc, **v;
+  struct umass_softc *bus = softc, *v[UMASS_MAX_LUN + 1];
   int n, i;
 
   acquiresleep(&bus->lock);
-  n = bus_units(bus, &v);
+  n = bus_units(bus, v);
   if (usbd_sleeping()) {
     for (i = 0; i < n; i++) {
       if (!dev->gone)

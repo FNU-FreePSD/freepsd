@@ -66,6 +66,8 @@ struct inode {
     struct {
       short major;
       short minor;
+      struct mutex disk_lock;
+      struct disk_range *disk_active;
     };
     struct {
       uint cluster;

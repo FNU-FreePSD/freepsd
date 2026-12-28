@@ -1,6 +1,7 @@
 #include "nvme.h"
 #include "blockdev.h"
 #include "defs.h"
+#include "disk_latency.h"
 #include "memlayout.h"
 #include "mmu.h"
 #include "param.h"
@@ -9,9 +10,21 @@
 #include "mutex.h"
 #include "x86.h"
 
+// Even an unaligned MAXPHYS transfer needs at most this many page
+// addresses after PRP1. Keep each list within one DMA page.
+struct nvme_prp_list {
+  uint64_t page[(MAXPHYS + PGSIZE - 1) / PGSIZE];
+};
+
+#define PRP_LISTS_PER_PAGE (PGSIZE / sizeof(struct nvme_prp_list))
+_Static_assert(PRP_LISTS_PER_PAGE > 0, "PRP list must fit a page");
+
 struct nvme_tracker {
   volatile int busy;
   volatile int done;
+  int waiting;
+  uint device;
+  struct disk_sample command;
   struct nvme_cqe cqe;
   uint64_t *prpl;
 };
@@ -22,6 +35,11 @@ _Static_assert(NVME_ADMIN_Q_SIZE * sizeof(struct nvme_tracker) <= PGSIZE &&
 
 struct nvme_softc;
 
+struct nvme_cursor {
+  uint16_t head;
+  uint16_t phase;
+} __attribute__((aligned(sizeof(uint32_t))));
+
 struct nvme_queue {
   struct nvme_softc *sc;
   struct nvme_sqe *sq;
@@ -29,14 +47,16 @@ struct nvme_queue {
   void *sq_virt;
   void *cq_virt;
   uint16_t sq_tail;
-  uint16_t cq_head;
+  struct nvme_cursor cursor;
   uint16_t next_cid;
-  uint8_t  cq_phase;
   uint16_t qid;
   uint16_t size;
   volatile uint32_t *sq_db;
   volatile uint32_t *cq_db;
   int inflight;
+  int slot_waiters;
+  int ringing;
+  int draining;
   struct nvme_tracker *trackers;
   struct mutex lock;
 };
@@ -46,7 +66,6 @@ struct nvme_ns {
   uint64_t sector_count;
   uint32_t sector_size;
   int nsid;
-  volatile int dirty;
 };
 
 struct nvme_softc {
@@ -54,7 +73,9 @@ struct nvme_softc {
   struct device *dev;
   uint32_t db_stride;
   struct nvme_queue admin_q;
-  struct nvme_queue io_q;
+  struct nvme_queue *io;
+  uint nio;
+  uint queue_depth;
   uint maxphys;
   uint rdy_to;
   int attached;
@@ -94,52 +115,72 @@ static inline void nvme_write64(struct nvme_softc *sc, uint32_t reg, uint64_t va
   nvme_write32(sc, reg + 4, (uint32_t)(val >> 32));
 }
 
+// Interrupts share a vector. Read a coherent cursor before taking a
+// queue lock and recheck under the lock in case another CPU reaped it.
+static int nvme_pending(struct nvme_queue *q) {
+  struct nvme_cursor cursor;
+
+  if (__atomic_load_n(&q->inflight, __ATOMIC_RELAXED) == 0)
+    return 0;
+  __atomic_load(&q->cursor, &cursor, __ATOMIC_ACQUIRE);
+  return (__atomic_load_n(&q->cq[cursor.head].status, __ATOMIC_RELAXED) & 1) ==
+         cursor.phase;
+}
+
 static int nvme_reap(struct nvme_queue *q) {
+  struct nvme_cursor cursor = q->cursor;
   volatile struct nvme_cqe *cqe;
   int found = 0;
 
   for (;;) {
     struct nvme_cqe c;
-    cqe = &q->cq[q->cq_head];
-    if ((cqe->status & 1) != q->cq_phase)
+    cqe = &q->cq[cursor.head];
+    if ((cqe->status & 1) != cursor.phase)
       break;
     c = *(struct nvme_cqe *)cqe;
     if (c.cid < q->size && q->trackers[c.cid].busy) {
+      disk_latency_end(q->trackers[c.cid].command, DISK_COMMAND, c.status >> 1);
       q->trackers[c.cid].cqe = c;
       q->trackers[c.cid].done = 1;
+      if (q->trackers[c.cid].waiting)
+        wakeup(&q->trackers[c.cid]);
     }
     found = 1;
-    q->cq_head = (q->cq_head + 1) % q->size;
-    if (q->cq_head == 0)
-      q->cq_phase ^= 1;
+    if (++cursor.head == q->size) {
+      cursor.head = 0;
+      cursor.phase ^= 1;
+    }
   }
   if (found) {
-    *q->cq_db = q->cq_head;
-    wakeup(q);
+    __atomic_store(&q->cursor, &cursor, __ATOMIC_RELEASE);
+    *q->cq_db = cursor.head;
   }
   return found;
 }
 
 // lock held
-static struct nvme_tracker *nvme_slot(struct nvme_queue *q, uint16_t *cid) {
+static struct nvme_tracker *nvme_slot(struct nvme_queue *q, uint16_t *cid,
+                                      uint device) {
+  struct disk_sample wait = {0};
   uint16_t i;
 
   mtx_enter(&q->lock);
-  while (q->inflight >= q->size - 1 ||
-         ((q->sc->suspended || q->sc->resetting) && q->qid != 0)) {
-    if (q->sc->dead) {
-      mtx_leave(&q->lock);
-      return 0;
-    }
-    if (q->sc->attached && curproc != 0)
+  while (!q->sc->dead && (q->inflight >= q->size - 1 ||
+         ((q->sc->suspended || q->sc->resetting) && q->qid != 0))) {
+    if (wait.disk == 0 && q->inflight >= q->size - 1)
+      wait = disk_latency_begin(device);
+    if (q->sc->attached && curproc != 0) {
+      q->slot_waiters++;
       msleep(q, &q->lock, PRIBIO, "nvme", 0);
-    else {
+      q->slot_waiters--;
+    } else {
       mtx_leave(&q->lock);
       delay(10);
       mtx_enter(&q->lock);
       nvme_reap(q);
     }
   }
+  disk_latency_end(wait, DISK_SLOT, q->sc->dead);
   if (q->sc->dead) {
     mtx_leave(&q->lock);
     return 0;
@@ -148,7 +189,8 @@ static struct nvme_tracker *nvme_slot(struct nvme_queue *q, uint16_t *cid) {
     ;
   q->next_cid = (uint16_t)((i + 1) % q->size);
   *cid = i;
-  q->inflight++;
+  __atomic_add_fetch(&q->inflight, 1, __ATOMIC_RELAXED);
+  q->trackers[i].device = device;
   q->trackers[i].busy = 1;
   q->trackers[i].done = 0;
   return &q->trackers[i];
@@ -161,6 +203,27 @@ static void nvme_reset(struct nvme_softc *sc);
 #define NVME_TIMO_IO 60000
 #define NVME_TIMO_FLUSH 100000
 
+// One submitter publishes the tail. Other CPUs can fill more slots while
+// the MMIO write is in progress. Never let a late write move the tail back.
+static void nvme_ring(struct nvme_queue *q) {
+  uint16_t tail;
+
+  if (q->ringing)
+    return;
+  q->ringing = 1;
+  do {
+    tail = q->sq_tail;
+    spinlock_enter();
+    mtx_leave(&q->lock);
+    *q->sq_db = tail;
+    mtx_enter(&q->lock);
+    spinlock_exit();
+  } while (q->sq_tail != tail);
+  q->ringing = 0;
+  if (q->sc->resetting)
+    wakeup(&q->ringing);
+}
+
 static int nvme_submit(struct nvme_queue *q, struct nvme_tracker *t,
                        struct nvme_sqe *cmd, struct nvme_cqe *resp, uint ms) {
   uint64_t until = ticks + (uint64_t)ms * HZ / 1000 + 1;
@@ -169,15 +232,18 @@ static int nvme_submit(struct nvme_queue *q, struct nvme_tracker *t,
 
   q->sq[q->sq_tail] = *cmd;
   q->sq_tail = (uint16_t)((q->sq_tail + 1) % q->size);
-  *q->sq_db = q->sq_tail;
+  t->command = disk_latency_begin(t->device);
+  nvme_ring(q);
 
   while (!t->done) {
     nvme_reap(q);
     if (t->done)
       break;
-    if (q->sc->attached && curproc != 0 && (int64_t)(until - ticks) > 0)
-      msleep(q, &q->lock, PRIBIO, "nvme", (int)(until - ticks));
-    else if ((!q->sc->attached || curproc == 0) && us > 0) {
+    if (q->sc->attached && curproc != 0 && (int64_t)(until - ticks) > 0) {
+      t->waiting = 1;
+      msleep(t, &q->lock, PRIBIO, "nvme", (int)(until - ticks));
+      t->waiting = 0;
+    } else if ((!q->sc->attached || curproc == 0) && us > 0) {
       us -= us < 10 ? us : 10;
       mtx_leave(&q->lock);
       delay(10);
@@ -189,7 +255,7 @@ static int nvme_submit(struct nvme_queue *q, struct nvme_tracker *t,
       nvme_reset(q->sc);
       mtx_enter(&q->lock);
       while (!t->done)
-        msleep(q, &q->lock, PRIBIO, "nvreset", 0);
+        msleep(t, &q->lock, PRIBIO, "nvreset", 0);
     }
   }
 
@@ -197,8 +263,11 @@ static int nvme_submit(struct nvme_queue *q, struct nvme_tracker *t,
     *resp = t->cqe;
   status = t->cqe.status >> 1;
   t->busy = 0;
-  q->inflight--;
-  wakeup(q);
+  __atomic_sub_fetch(&q->inflight, 1, __ATOMIC_RELAXED);
+  if (q->slot_waiters != 0)
+    wakeup_one(q);
+  if (q->draining && q->inflight == 0)
+    wakeup(&q->draining);
   mtx_leave(&q->lock);
 
   return status == 0 ? 0 : -1;
@@ -206,12 +275,14 @@ static int nvme_submit(struct nvme_queue *q, struct nvme_tracker *t,
 
 static int nvme_submit_admin_cmd(struct nvme_softc *sc, struct nvme_sqe *cmd,
                                  struct nvme_cqe *resp, uint ms) {
-  struct nvme_tracker *t = nvme_slot(&sc->admin_q, &cmd->cid);
+  struct nvme_tracker *t = nvme_slot(&sc->admin_q, &cmd->cid, 0);
 
   if (t == 0)
     return -1;
   return nvme_submit(&sc->admin_q, t, cmd, resp, ms);
 }
+
+static void nvme_queue_free(struct nvme_queue *q);
 
 static int nvme_init_queue(struct nvme_softc *sc, struct nvme_queue *q,
                            uint16_t qid, uint16_t size, uint32_t db_stride) {
@@ -219,8 +290,7 @@ static int nvme_init_queue(struct nvme_softc *sc, struct nvme_queue *q,
   q->qid = qid;
   q->size = size;
   q->sq_tail = 0;
-  q->cq_head = 0;
-  q->cq_phase = 1;
+  q->cursor = (struct nvme_cursor){.phase = 1};
   q->inflight = 0;
   mtx_init(&q->lock, "nvme_q");
 
@@ -241,18 +311,20 @@ static int nvme_init_queue(struct nvme_softc *sc, struct nvme_queue *q,
   memset(cq, 0, PGSIZE);
   memset(tr, 0, PGSIZE);
   q->trackers = tr;
-  for (i = 0; i < size; i++)
-    if ((q->trackers[i].prpl = (uint64_t *)page_alloc()) == 0) {
-      while (i-- > 0)
-        page_free((char *)q->trackers[i].prpl);
-      page_free(sq);
-      page_free(cq);
-      page_free(tr);
-      return -1;
-    }
-
   q->sq_virt = sq;
   q->cq_virt = cq;
+  // Admin commands supply their own PRPs. I/O slots share the pages
+  // holding their lists, but each slot owns a disjoint list.
+  for (i = 0; qid != 0 && i < size; i += PRP_LISTS_PER_PAGE) {
+    struct nvme_prp_list *lists = (struct nvme_prp_list *)page_alloc();
+
+    if (lists == 0) {
+      nvme_queue_free(q);
+      return -1;
+    }
+    for (uint j = 0; j < PRP_LISTS_PER_PAGE && i + j < size; j++)
+      q->trackers[i + j].prpl = lists[j].page;
+  }
   q->sq = (struct nvme_sqe *)sq;
   q->cq = (struct nvme_cqe *)cq;
 
@@ -285,8 +357,9 @@ static int nvme_disable(struct nvme_softc *sc) {
 }
 
 static int nvme_enable(struct nvme_softc *sc) {
-  nvme_write32(sc, NVME_REG_AQA,
-               ((NVME_ADMIN_Q_SIZE - 1) << 16) | (NVME_ADMIN_Q_SIZE - 1));
+  uint size = sc->admin_q.size - 1;
+
+  nvme_write32(sc, NVME_REG_AQA, (size << 16) | size);
   nvme_write64(sc, NVME_REG_ASQ, V2P(sc->admin_q.sq_virt));
   nvme_write64(sc, NVME_REG_ACQ, V2P(sc->admin_q.cq_virt));
   nvme_write32(sc, NVME_REG_CC, NVME_CC_EN | NVME_CC_CSS_NVM | NVME_CC_MPS_4K |
@@ -294,36 +367,82 @@ static int nvme_enable(struct nvme_softc *sc) {
   return nvme_ready(sc, NVME_CSTS_RDY);
 }
 
-static int nvme_create_io(struct nvme_softc *sc) {
-  struct nvme_sqe cmd;
+static uint nvme_negotiate(struct nvme_softc *sc, uint requested) {
+  struct nvme_sqe cmd = {0};
+  struct nvme_cqe reply;
+  uint sq, cq;
 
-  memset(&cmd, 0, sizeof(cmd));
-  cmd.opcode = NVME_ADMIN_CREATE_IO_CQ;
-  cmd.prp1 = (uint64_t)V2P(sc->io_q.cq_virt);
-  cmd.cdw10 = ((NVME_IO_Q_SIZE - 1) << 16) | 1;
-  cmd.cdw11 = (0 << 16) | 2 | 1;
-  if (nvme_submit_admin_cmd(sc, &cmd, 0, NVME_TIMO_QOP) < 0) {
-    printf("%s: no I/O completion queue\n", sc->dev->name);
+  if (requested <= 1)
+    return 1;
+  cmd.opcode = NVME_ADMIN_SET_FEATURES;
+  cmd.cdw10 = NVME_FEAT_NUM_QUEUES;
+  cmd.cdw11 = ((requested - 1) << 16) | (requested - 1);
+  if (nvme_submit_admin_cmd(sc, &cmd, &reply, NVME_TIMO_QOP) < 0)
+    return 1;
+  sq = (reply.result & 0xffff) + 1;
+  cq = (reply.result >> 16) + 1;
+  if (requested > sq)
+    requested = sq;
+  return requested < cq ? requested : cq;
+}
+
+static int nvme_create_io(struct nvme_softc *sc) {
+  uint i;
+
+  if (sc->nio == 0) {
+    // Each queue needs two doorbells, in addition to the admin pair.
+    uint pairs = (sc->dev->pci.bar_size[0] - NVME_REG_DBS) / (2 * sc->db_stride);
+    uint wanted = (uint)ncpus;
+
+    if (pairs < 2)
+      return -1;
+    if (wanted >= pairs)
+      wanted = pairs - 1;
+    wanted = nvme_negotiate(sc, wanted);
+    sc->io = malloc(wanted * sizeof(*sc->io), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+    if (sc->io == 0)
+      return -1;
+    for (i = 0; i < wanted; i++) {
+      if (nvme_init_queue(sc, &sc->io[i], i + 1, sc->queue_depth, sc->db_stride) < 0)
+        break;
+      sc->nio++;
+    }
+    if (sc->nio == 0)
+      return -1;
+    printf("%s: %u I/O queues, depth %u\n", sc->dev->name, sc->nio, sc->queue_depth);
+  } else if (nvme_negotiate(sc, sc->nio) < sc->nio) {
     return -1;
   }
-  memset(&cmd, 0, sizeof(cmd));
-  cmd.opcode = NVME_ADMIN_CREATE_IO_SQ;
-  cmd.prp1 = (uint64_t)V2P(sc->io_q.sq_virt);
-  cmd.cdw10 = ((NVME_IO_Q_SIZE - 1) << 16) | 1;
-  cmd.cdw11 = (1 << 16) | 1;
-  if (nvme_submit_admin_cmd(sc, &cmd, 0, NVME_TIMO_QOP) < 0) {
-    printf("%s: no I/O submission queue\n", sc->dev->name);
-    return -1;
+
+  for (i = 0; i < sc->nio; i++) {
+    struct nvme_queue *q = &sc->io[i];
+    struct nvme_sqe cmd = {0};
+
+    cmd.opcode = NVME_ADMIN_CREATE_IO_CQ;
+    cmd.prp1 = V2P(q->cq_virt);
+    cmd.cdw10 = ((q->size - 1) << 16) | q->qid;
+    cmd.cdw11 = 2 | 1; // interrupt vector zero, physically contiguous
+    if (nvme_submit_admin_cmd(sc, &cmd, 0, NVME_TIMO_QOP) < 0)
+      return -1;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.opcode = NVME_ADMIN_CREATE_IO_SQ;
+    cmd.prp1 = V2P(q->sq_virt);
+    cmd.cdw10 = ((q->size - 1) << 16) | q->qid;
+    cmd.cdw11 = (q->qid << 16) | 1;
+    if (nvme_submit_admin_cmd(sc, &cmd, 0, NVME_TIMO_QOP) < 0)
+      return -1;
   }
   return 0;
 }
 
 static void nvme_queue_reset(struct nvme_queue *q) {
+  struct nvme_cursor cursor = {.phase = 1};
+
   mtx_enter(&q->lock);
   q->sq_tail = 0;
-  q->cq_head = 0;
-  q->cq_phase = 1;
+
   memset(q->cq_virt, 0, PGSIZE);
+  __atomic_store(&q->cursor, &cursor, __ATOMIC_RELEASE);
   mtx_leave(&q->lock);
 }
 
@@ -332,8 +451,9 @@ static void nvme_queue_free(struct nvme_queue *q) {
 
   if (q->trackers == 0)
     return;
-  for (i = 0; i < q->size; i++)
-    page_free((char *)q->trackers[i].prpl);
+  for (i = 0; i < q->size; i += PRP_LISTS_PER_PAGE)
+    if (q->trackers[i].prpl != 0)
+      page_free((char *)q->trackers[i].prpl);
   page_free((char *)q->trackers);
   page_free(q->sq_virt);
   page_free(q->cq_virt);
@@ -349,11 +469,33 @@ static void nvme_fail_all(struct nvme_queue *q) {
   mtx_enter(&q->lock);
   for (i = 0; i < q->size; i++)
     if (q->trackers[i].busy && !q->trackers[i].done) {
+      disk_latency_end(q->trackers[i].command, DISK_COMMAND, 1);
       q->trackers[i].cqe.status = NVME_SC_ABORTED_SQ_DELETION << 1;
       q->trackers[i].done = 1;
+      wakeup(&q->trackers[i]);
     }
   wakeup(q);
   mtx_leave(&q->lock);
+}
+
+static void nvme_fail_queues(struct nvme_softc *sc) {
+  nvme_fail_all(&sc->admin_q);
+  for (uint i = 0; i < sc->nio; i++)
+    nvme_fail_all(&sc->io[i]);
+}
+
+static void nvme_reset_queues(struct nvme_softc *sc) {
+  nvme_queue_reset(&sc->admin_q);
+  for (uint i = 0; i < sc->nio; i++)
+    nvme_queue_reset(&sc->io[i]);
+}
+
+static void nvme_wake_queues(struct nvme_softc *sc) {
+  for (uint i = 0; i < sc->nio; i++) {
+    mtx_enter(&sc->io[i].lock);
+    wakeup(&sc->io[i]);
+    mtx_leave(&sc->io[i].lock);
+  }
 }
 
 static void nvme_reset(struct nvme_softc *sc) {
@@ -366,8 +508,7 @@ static void nvme_reset(struct nvme_softc *sc) {
     mtx_leave(&sc->lock);
     if (mine) {
       nvme_disable(sc);
-      nvme_fail_all(&sc->admin_q);
-      nvme_fail_all(&sc->io_q);
+      nvme_fail_queues(sc);
     }
     return;
   }
@@ -375,16 +516,23 @@ static void nvme_reset(struct nvme_softc *sc) {
   sc->resetter = me;
   mtx_leave(&sc->lock);
   printf("%s: resetting the controller\n", sc->dev->name);
+  // Resetting blocks new I/O slots. Finish any doorbell write that
+  // started before the reset before disabling or reusing the queues.
+  for (uint i = 0; i < sc->nio; i++) {
+    struct nvme_queue *q = &sc->io[i];
+
+    mtx_enter(&q->lock);
+    while (q->ringing)
+      msleep(&q->ringing, &q->lock, PRIBIO, "nvdoorbell", 0);
+    mtx_leave(&q->lock);
+  }
   nvme_disable(sc);
-  nvme_fail_all(&sc->admin_q);
-  nvme_fail_all(&sc->io_q);
-  nvme_queue_reset(&sc->admin_q);
-  nvme_queue_reset(&sc->io_q);
+  nvme_fail_queues(sc);
+  nvme_reset_queues(sc);
   if (!sc->attached || nvme_enable(sc) < 0 || nvme_create_io(sc) < 0) {
     printf("%s: the controller is gone\n", sc->dev->name);
     nvme_disable(sc);
-    nvme_fail_all(&sc->admin_q);
-    nvme_fail_all(&sc->io_q);
+    nvme_fail_queues(sc);
     sc->dead = 1;
   }
   mtx_enter(&sc->lock);
@@ -392,7 +540,7 @@ static void nvme_reset(struct nvme_softc *sc) {
   sc->resetter = 0;
   mtx_leave(&sc->lock);
   wakeup(&sc->admin_q);
-  wakeup(&sc->io_q);
+  nvme_wake_queues(sc);
 }
 
 static int nvme_probe_device(struct device *dev) {
@@ -474,29 +622,35 @@ static int nvme_attach_device(struct device *dev) {
     printf("%s: no interrupt\n", dev->name);
     return -1;
   }
-  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
-  sc->mmio = (volatile uint32_t *)ioremap(bar0_phys, 0x2000);
+  sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc == 0 || dev->pci.bar_size[0] <= NVME_REG_DBS) {
+    free(sc, M_DEVBUF);
+    return -1;
+  }
+  sc->mmio = (volatile uint32_t *)ioremap(bar0_phys, dev->pci.bar_size[0]);
   sc->dev = dev;
   mtx_init(&sc->lock, "nvme");
 
   cap = nvme_read64(sc, NVME_REG_CAP);
   sc->db_stride = 4 << (uint32_t)((cap >> 32) & 0x0F);
   sc->rdy_to = 500 * (uint)((cap >> 24) & 0xff);
+  uint depth = (cap & 0xffff) + 1;
+  if (depth < 2)
+    goto fail;
+  sc->queue_depth = depth < NVME_IO_Q_SIZE ? depth : NVME_IO_Q_SIZE;
 
   if (nvme_disable(sc) < 0) {
     printf("%s: the controller will not stop\n", dev->name);
     goto fail;
   }
-  if (nvme_init_queue(sc, &sc->admin_q, 0, NVME_ADMIN_Q_SIZE, sc->db_stride) < 0) {
+  if (nvme_init_queue(sc, &sc->admin_q, 0,
+                      depth < NVME_ADMIN_Q_SIZE ? depth : NVME_ADMIN_Q_SIZE,
+                      sc->db_stride) < 0) {
     printf("%s: no memory for the admin queues\n", dev->name);
     goto fail;
   }
   if (nvme_enable(sc) < 0) {
     printf("%s: the controller did not become ready\n", dev->name);
-    goto fail;
-  }
-  if (nvme_init_queue(sc, &sc->io_q, 1, NVME_IO_Q_SIZE, sc->db_stride) < 0) {
-    printf("%s: no memory for the I/O queues\n", dev->name);
     goto fail;
   }
   if (nvme_create_io(sc) < 0)
@@ -513,8 +667,10 @@ static int nvme_attach_device(struct device *dev) {
       ident_string(sc->model, ident_buf + 24, 40);
       if ((uint8_t)ident_buf[77] != 0) {
         uint mpsmin = (uint)((cap >> 48) & 0x0f);
+        uint shift = 12 + mpsmin + (uint8_t)ident_buf[77];
 
-        sc->maxphys = (1u << (12 + mpsmin)) << (uint8_t)ident_buf[77];
+        if (shift < sizeof(uint) * 8)
+          sc->maxphys = 1u << shift;
       }
       nn = *(uint32_t *)(ident_buf + 516);
     }
@@ -537,7 +693,9 @@ fail:
     free(nvme_units[--nvme_nunits], M_DEVBUF);
   nvme_blockdrv.units = nvme_nunits > 0 ? nvme_nunits : 1;
   nvme_disable(sc);
-  nvme_queue_free(&sc->io_q);
+  for (uint i = 0; i < sc->nio; i++)
+    nvme_queue_free(&sc->io[i]);
+  free(sc->io, M_DEVBUF);
   nvme_queue_free(&sc->admin_q);
   free(sc, M_DEVBUF);
   return -1;
@@ -549,12 +707,21 @@ static int nvme_intr(struct device *dev) {
 
   if (sc == 0)
     return 0;
-  mtx_enter(&sc->admin_q.lock);
-  found = nvme_reap(&sc->admin_q);
-  mtx_leave(&sc->admin_q.lock);
-  mtx_enter(&sc->io_q.lock);
-  found |= nvme_reap(&sc->io_q);
-  mtx_leave(&sc->io_q.lock);
+  found = 0;
+  if (nvme_pending(&sc->admin_q)) {
+    mtx_enter(&sc->admin_q.lock);
+    found = nvme_reap(&sc->admin_q);
+    mtx_leave(&sc->admin_q.lock);
+  }
+  for (uint i = 0; i < sc->nio; i++) {
+    struct nvme_queue *q = &sc->io[i];
+
+    if (!nvme_pending(q))
+      continue;
+    mtx_enter(&q->lock);
+    found |= nvme_reap(q);
+    mtx_leave(&q->lock);
+  }
   return found;
 }
 
@@ -583,11 +750,13 @@ static void nvme_shutdown(struct device *dev) {
 
 static void nvme_drain(struct nvme_queue *q) {
   mtx_enter(&q->lock);
+  q->draining = 1;
   while (q->inflight > 0) {
     nvme_reap(q);
     if (q->inflight > 0)
-      msleep(q, &q->lock, PRIBIO, "nvdrain", 0);
+      msleep(&q->draining, &q->lock, PRIBIO, "nvdrain", 0);
   }
+  q->draining = 0;
   mtx_leave(&q->lock);
 }
 
@@ -598,7 +767,8 @@ static int nvme_suspend(struct device *dev) {
   if (sc == 0)
     return 0;
   sc->suspended = 1;
-  nvme_drain(&sc->io_q);
+  for (uint i = 0; i < sc->nio; i++)
+    nvme_drain(&sc->io[i]);
   nvme_drain(&sc->admin_q);
   nvme_shutdown(dev);
   return 0;
@@ -611,14 +781,14 @@ static int nvme_resume(struct device *dev) {
   if (sc == 0)
     return 0;
   nvme_disable(sc);
-  nvme_queue_reset(&sc->admin_q);
-  nvme_queue_reset(&sc->io_q);
+  nvme_reset_queues(sc);
   if (nvme_enable(sc) < 0 || nvme_create_io(sc) < 0) {
     printf("%s: did not come back from sleep\n", dev->name);
+    sc->dead = 1;
     err = -1;
   }
   sc->suspended = 0;
-  wakeup(&sc->io_q);
+  nvme_wake_queues(sc);
   return err;
 }
 
@@ -703,16 +873,21 @@ static void nvme_prp(struct nvme_tracker *t, struct nvme_sqe *cmd, void *buf,
   cmd->prp2 = (uint64_t)V2P(t->prpl);
 }
 
-static int nvme_io(struct nvme_ns *ns, uint8_t opcode, uint64_t lba, uint count,
-                   void *buf) {
-  struct nvme_queue *q = &ns->sc->io_q;
+static int nvme_io(struct nvme_ns *ns, uint device, uint8_t opcode, uint64_t lba,
+                   uint count, void *buf) {
+  struct nvme_queue *q;
   struct nvme_sqe cmd;
   struct nvme_tracker *t;
 
+  if (count == 0 || count > MAXPHYS / NVME_SECTOR_SIZE)
+    return -1;
   memset(&cmd, 0, sizeof(cmd));
+  spinlock_enter();
+  q = &ns->sc->io[cpuid() % ns->sc->nio];
+  spinlock_exit();
   cmd.opcode = opcode;
   cmd.nsid = (uint32_t)ns->nsid;
-  if ((t = nvme_slot(q, &cmd.cid)) == 0)
+  if ((t = nvme_slot(q, &cmd.cid, device)) == 0)
     return -1;
   nvme_prp(t, &cmd, buf, count * NVME_SECTOR_SIZE);
   cmd.cdw10 = (uint32_t)lba;
@@ -725,25 +900,32 @@ void nvmerw(struct buf *b) {
   struct nvme_ns *ns = unit_ns(minor(b->dev));
   uint sectors = bufcount(b) / NVME_SECTOR_SIZE;
   uint64_t lba = b->blockno * (BSIZE / NVME_SECTOR_SIZE);
+  uint limit = nvme_maxphys(minor(b->dev)) / NVME_SECTOR_SIZE;
+  uint8_t opcode = (b->flags & B_DIRTY) ? NVME_NVM_WRITE : NVME_NVM_READ;
+  uchar *data = bufdata(b);
 
-  if (ns == 0) {
+  if (ns == 0 || sectors == 0 || bufcount(b) % NVME_SECTOR_SIZE != 0 ||
+      lba >= ns->sector_count || sectors > ns->sector_count - lba) {
     b->flags |= B_ERROR;
     return;
   }
-  if (b->flags & B_DIRTY) {
-    if (nvme_io(ns, NVME_NVM_WRITE, lba, sectors, bufdata(b)) < 0) {
+  // Filesystem blocks and journal runs can exceed the controller's MDTS.
+  // Only publish success once every part of the buffer has completed.
+  while (sectors != 0) {
+    uint count = sectors < limit ? sectors : limit;
+
+    if (nvme_io(ns, b->dev, opcode, lba, count, data) < 0) {
       b->flags |= B_ERROR;
       return;
     }
-    ns->dirty = 1;
-    b->flags &= ~B_DIRTY;
-  } else {
-    if (nvme_io(ns, NVME_NVM_READ, lba, sectors, bufdata(b)) < 0) {
-      b->flags |= B_ERROR;
-      return;
-    }
-    b->flags |= B_VALID;
+    sectors -= count;
+    lba += count;
+    data += count * NVME_SECTOR_SIZE;
   }
+  if (opcode == NVME_NVM_WRITE)
+    b->flags &= ~B_DIRTY;
+  else
+    b->flags |= B_VALID;
 }
 
 static int nvme_unit_flush(uint unit) {
@@ -753,15 +935,11 @@ static int nvme_unit_flush(uint unit) {
 
   if (ns == 0)
     return -1;
-  if (!ns->dirty)
-    return 0;
-  ns->dirty = 0;
   memset(&cmd, 0, sizeof(cmd));
   cmd.opcode = NVME_NVM_FLUSH;
   cmd.nsid = (uint32_t)ns->nsid;
-  t = nvme_slot(&ns->sc->io_q, &cmd.cid);
-  if (t == 0 || nvme_submit(&ns->sc->io_q, t, &cmd, 0, NVME_TIMO_FLUSH) < 0) {
-    ns->dirty = 1;
+  t = nvme_slot(&ns->sc->io[0], &cmd.cid, makedev(nvme_major, unit));
+  if (t == 0 || nvme_submit(&ns->sc->io[0], t, &cmd, 0, NVME_TIMO_FLUSH) < 0) {
     return -1;
   }
   return 0;

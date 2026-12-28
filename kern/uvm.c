@@ -64,7 +64,7 @@ static uint64_t anon_size(struct process *pr) {
 
 // ENTRIES
 static struct vm_entry *entry_alloc(void) {
-  return malloc(sizeof(struct vm_entry), M_VM, M_WAITOK | M_ZERO);
+  return malloc(sizeof(struct vm_entry), M_VM, M_WAITOK | M_CANFAIL | M_ZERO);
 }
 
 static void entry_free(struct vm_entry *e) { free(e, M_VM); }
@@ -96,7 +96,7 @@ static int range_clear(struct proc *p, uintptr_t start, uintptr_t end) {
   return hat_range_empty(p->p_p->pgdir, start, end - start);
 }
 
-static void munmap_locked(struct proc *p, uintptr_t addr, size_t len);
+static int munmap_locked(struct proc *p, uintptr_t addr, size_t len);
 
 // FNU_MEM_FIXED
 static int fixed_clear(struct proc *p, uintptr_t start, size_t len, int flags) {
@@ -104,7 +104,8 @@ static int fixed_clear(struct proc *p, uintptr_t start, size_t len, int flags) {
     return 0;
   if (flags & FNU_MEM_NOREPLACE)
     return FNU_ERR_NOMEMORY;
-  munmap_locked(p, start, len);
+  if (munmap_locked(p, start, len) != 0)
+    return FNU_ERR_NOMEMORY;
   p->p_p->rss -= hat_unload(p->p_p->pgdir, start, len);
   tlb_flush(p->p_p);
   return range_clear(p, start, start + len) ? 0 : FNU_ERR_NOMEMORY;
@@ -112,8 +113,10 @@ static int fixed_clear(struct proc *p, uintptr_t start, size_t len, int flags) {
 
 // OBJECTS
 static struct vm_object *object_get(struct inode *ip) {
-  struct vm_object *o, *fresh = malloc(sizeof(*fresh), M_VM, M_WAITOK | M_ZERO);
+  struct vm_object *o, *fresh = malloc(sizeof(*fresh), M_VM, M_WAITOK | M_CANFAIL | M_ZERO);
 
+  if (fresh == 0)
+    return 0;
   fresh->ip = ip;
   mtx_enter(&uvm.lock);
   for (o = ip != 0 ? uvm.objects : 0; o != 0; o = o->link)
@@ -140,23 +143,26 @@ static int object_lock(struct vm_object *o) {
   return 1;
 }
 
-static void page_writeback(struct vm_object *o, struct vm_page *pg) {
+static int page_writeback(struct vm_object *o, struct vm_page *pg) {
   struct inode *ip = o->ip;
   uint n = PGSIZE;
-  int locked;
+  int locked, error = 0;
 
   if (!pg->dirty || ip == 0)
-    return;
+    return 0;
   pg->dirty = 0;
   locked = object_lock(o);
   if (pg->offset >= ip->size)
     n = 0;
   else if (pg->offset + n > ip->size)
     n = (uint)(ip->size - pg->offset);
-  if (n > 0)
-    writei(ip, pg->addr, pg->offset, n);
+  if (n > 0 && writei(ip, pg->addr, pg->offset, n) != (int)n) {
+    pg->dirty = 1;
+    error = FNU_ERR_IO;
+  }
   if (locked)
     iunlock(ip);
+  return error;
 }
 
 static void page_release(struct vm_object *o, struct vm_page *pg) {
@@ -277,7 +283,12 @@ static struct vm_page *object_page(struct vm_object *o, uint64_t offset,
     *err = FNU_ERR_IO;
     return 0;
   }
-  pg = malloc(sizeof(*pg), M_VM, M_WAITOK | M_ZERO);
+  pg = malloc(sizeof(*pg), M_VM, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (pg == 0) {
+    page_free(mem);
+    *err = FNU_ERR_NOMEMORY;
+    return 0;
+  }
   pg->obj = o;
   pg->offset = offset;
   pg->addr = mem;
@@ -541,7 +552,12 @@ struct vm_entry *vm_entry_text(struct inode *ip, uintptr_t start, size_t len,
                                uint64_t offset, int prot) {
   struct vm_entry *e = entry_alloc();
 
-  e->obj = object_get(ip);
+  if (e == 0)
+    return 0;
+  if ((e->obj = object_get(ip)) == 0) {
+    entry_free(e);
+    return 0;
+  }
   mtx_enter(&uvm.lock);
   e->obj->text++;
   mtx_leave(&uvm.lock);
@@ -556,6 +572,8 @@ struct vm_entry *vm_entry_text(struct inode *ip, uintptr_t start, size_t len,
 struct vm_entry *vm_entry_anon(uintptr_t start, size_t len, int prot) {
   struct vm_entry *e = entry_alloc();
 
+  if (e == 0)
+    return 0;
   e->start = start;
   e->end = start + len;
   e->prot = prot;
@@ -645,16 +663,10 @@ int vm_mmap(struct proc *p, uintptr_t addr, size_t len, int prot, int flags,
   len = PGROUNDUP(len);
   vm_lock(p->p_p);
   if (flags & FNU_MEM_FIXED) {
-    int error;
-
     if ((addr & (PGSIZE - 1)) != 0 || addr == 0 || addr + len > USERTOP ||
         addr + len < addr) {
       vm_unlock(p->p_p);
       return FNU_ERR_INVALID;
-    }
-    if ((error = fixed_clear(p, addr, len, flags)) != 0) {
-      vm_unlock(p->p_p);
-      return error;
     }
     start = addr;
   } else {
@@ -683,9 +695,25 @@ int vm_mmap(struct proc *p, uintptr_t addr, size_t len, int prot, int flags,
     return FNU_ERR_NOMEMORY;
   }
   o = 0;
-  if (ip != 0 || (flags & FNU_MEM_SHARED))
-    o = object_get(ip);
-  e = entry_alloc();
+  if ((e = entry_alloc()) == 0) {
+    vm_unlock(p->p_p);
+    return FNU_ERR_NOMEMORY;
+  }
+  if ((ip != 0 || (flags & FNU_MEM_SHARED)) && (o = object_get(ip)) == 0) {
+    entry_free(e);
+    vm_unlock(p->p_p);
+    return FNU_ERR_NOMEMORY;
+  }
+  if (flags & FNU_MEM_FIXED) {
+    int error = fixed_clear(p, start, len, flags);
+
+    if (error != 0) {
+      object_put(o);
+      entry_free(e);
+      vm_unlock(p->p_p);
+      return error;
+    }
+  }
   e->start = start;
   e->end = start + len;
   e->obj = o;
@@ -711,9 +739,9 @@ int vm_mmap(struct proc *p, uintptr_t addr, size_t len, int prot, int flags,
   return 0;
 }
 
-static void munmap_locked(struct proc *p, uintptr_t addr, size_t len) {
+static int munmap_locked(struct proc *p, uintptr_t addr, size_t len) {
   struct reap r = {.pr = p->p_p};
-  struct vm_entry *e, **pp, *tail;
+  struct vm_entry *e, **pp, *tail = 0;
   uintptr_t end = addr + len, a;
 
   for (pp = &p->p_p->vm; (e = *pp) != 0;) {
@@ -724,6 +752,8 @@ static void munmap_locked(struct proc *p, uintptr_t addr, size_t len) {
     }
     lo = addr > e->start ? addr : e->start;
     hi = end < e->end ? end : e->end;
+    if (lo > e->start && hi < e->end && (tail = entry_alloc()) == 0)
+      return FNU_ERR_NOMEMORY;
     for (a = lo; a < hi; a += PGSIZE)
       unmap_page(p, e, a, &r);
     reap_flush(&r);
@@ -739,7 +769,6 @@ static void munmap_locked(struct proc *p, uintptr_t addr, size_t len) {
     } else if (hi == e->end) {
       e->end = lo;
     } else {
-      tail = entry_alloc();
       *tail = *e;
       tail->start = hi;
       tail->offset = e->offset + (hi - e->start);
@@ -752,21 +781,34 @@ static void munmap_locked(struct proc *p, uintptr_t addr, size_t len) {
   }
   tlb_flush(p->p_p);
   vm_account(p->p_p);
-}
-
-int vm_munmap(struct proc *p, uintptr_t addr, size_t len) {
-  vm_lock(p->p_p);
-  munmap_locked(p, addr, len);
-  vm_unlock(p->p_p);
   return 0;
 }
 
+int vm_munmap(struct proc *p, uintptr_t addr, size_t len) {
+  int error;
+
+  vm_lock(p->p_p);
+  error = munmap_locked(p, addr, len);
+  vm_unlock(p->p_p);
+  return error;
+}
+
 int vm_mprotect(struct proc *p, uintptr_t addr, size_t len, int prot) {
-  struct vm_entry *e, **pp, *piece;
+  struct vm_entry *e, **pp, *piece, *left = 0, *right = 0;
   uintptr_t end = addr + len, a;
   pte_t *pte;
 
   vm_lock(p->p_p);
+  // Reserve both possible splits before changing any mapping.
+  for (e = p->p_p->vm; e != 0; e = e->next) {
+    if ((e->start < addr && addr < e->end && (left = entry_alloc()) == 0) ||
+        (e->start < end && end < e->end && (right = entry_alloc()) == 0)) {
+      entry_free(left);
+      entry_free(right);
+      vm_unlock(p->p_p);
+      return FNU_ERR_NOMEMORY;
+    }
+  }
   for (pp = &p->p_p->vm; (e = *pp) != 0; pp = &e->next) {
     uintptr_t lo, hi;
     if (end <= e->start || addr >= e->end)
@@ -774,7 +816,7 @@ int vm_mprotect(struct proc *p, uintptr_t addr, size_t len, int prot) {
     lo = addr > e->start ? addr : e->start;
     hi = end < e->end ? end : e->end;
     if (lo > e->start) {
-      piece = entry_alloc();
+      piece = left;
       *piece = *e;
       piece->end = lo;
       e->offset += lo - e->start;
@@ -785,7 +827,7 @@ int vm_mprotect(struct proc *p, uintptr_t addr, size_t len, int prot) {
       pp = &piece->next;
     }
     if (hi < e->end) {
-      piece = entry_alloc();
+      piece = right;
       *piece = *e;
       piece->start = hi;
       piece->offset = e->offset + (hi - e->start);
@@ -847,6 +889,7 @@ int vm_msync(struct proc *p, uintptr_t addr, size_t len) {
   uintptr_t a, end = addr + len;
   pte_t *pte;
   struct vm_page *pg;
+  int error = 0;
 
   vm_lock(p->p_p);
   for (e = p->p_p->vm; e != 0; e = e->next) {
@@ -863,12 +906,13 @@ int vm_msync(struct proc *p, uintptr_t addr, size_t len) {
         pg->dirty = 1;
         *pte &= ~(pte_t)PTE_D;
       }
-      page_writeback(e->obj, pg);
+      if (page_writeback(e->obj, pg) != 0)
+        error = FNU_ERR_IO;
     }
   }
   tlb_flush(p->p_p);
   vm_unlock(p->p_p);
-  return 0;
+  return error;
 }
 
 // FORK AND EXIT
@@ -881,7 +925,8 @@ int vm_fork(struct proc *parent, struct proc *child) {
   child->p_p->vm = 0;
   vm_lock(parent->p_p);
   for (e = parent->p_p->vm; e != 0; e = e->next) {
-    ne = entry_alloc();
+    if ((ne = entry_alloc()) == 0)
+      goto bad;
     *ne = *e;
     ne->next = 0;
     entry_ref(e);

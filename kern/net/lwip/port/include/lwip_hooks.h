@@ -5,6 +5,7 @@
 #include "lwip/pbuf.h"
 
 struct netif;
+int proninx_loopback_reuse(struct pbuf *);
 void proninx_dns6_server(struct netif *, u8_t, const ip_addr_t *);
 struct netif *proninx_ip6_route(const ip6_addr_t *, const ip6_addr_t *);
 const ip6_addr_t *proninx_ip6_gateway(struct netif *, const ip6_addr_t *);

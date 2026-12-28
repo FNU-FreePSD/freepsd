@@ -61,7 +61,7 @@ static void pipefree(struct pipe *p) {
 static struct pipe *pipe_new(char *what) {
   struct pipe *p;
 
-  if ((p = (struct pipe *)page_alloc()) == 0)
+  if ((p = (struct pipe *)page_alloc_optional()) == 0)
     return 0;
   memset(p, 0, sizeof(*p));
   p->size = PIPESIZE;
@@ -226,7 +226,9 @@ static char *pipe_page(struct pipe *p, uint at) {
   mtx_leave(&p->lock);
   if (pg != 0)
     return pg;
-  if ((pg = page_alloc()) == 0)
+  // A single page lets an existing pipe signal progress under pressure.
+  pg = at == 0 ? page_alloc_user() : page_alloc_optional();
+  if (pg == 0)
     return 0;
   mtx_enter(&p->lock);
   p->page[at / PGSIZE] = pg;

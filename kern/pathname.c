@@ -8,7 +8,9 @@
 int pn_get(uintptr_t upath, struct pathname *pn) {
   int error;
 
-  pn->pn_buf = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
+  pn->pn_buf = malloc(MAXPATHLEN, M_TEMP, M_WAITOK | M_CANFAIL);
+  if (pn->pn_buf == 0)
+    return FNU_ERR_NOMEMORY;
   if (upath == 0)
     error = FNU_ERR_FAULT;
   else

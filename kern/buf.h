@@ -6,6 +6,7 @@
 #include "sleeplock.h"
 
 struct bpinlist;
+struct buf_group;
 
 struct buf {
   int flags;
@@ -15,12 +16,16 @@ struct buf {
   uint64_t blockno;
   struct sleeplock lock;
   uint refcnt;
+  struct buf_group *group;
   struct buf *prev;
   struct buf *next;
   struct buf *dprev;
   struct buf *dnext;
   struct buf *qnext;
   struct buf *hnext;
+  struct buf *devnext;
+  struct buf **devprev;
+  int invalidate;
   struct buf *cnext;
   uchar *addr;
   uint bcount;

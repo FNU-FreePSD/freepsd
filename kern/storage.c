@@ -321,6 +321,11 @@ void storage_mountroot(uint ramdisk) {
   int ro, nosuid, found;
   uint dev, part;
 
+  if (getenv_flag("boot_ramdisk")) {
+    if (ramdisk != 0 && root_on(ramdisk, "", 0, 0) == 0)
+      return;
+    printf("ROOT: RAM disk unavailable, trying the configured root\n");
+  }
   if (getenv_int("vfs.mountroot.timeout", &found) && found >= 0)
     root_mount_timeout = found;
   if (uuid != 0)
@@ -407,7 +412,7 @@ static int taste_fat32(uint dev, char *label, char *uuid) {
   int ok;
 
   bp = bread(dev, 0);
-  ok = (bp->flags & B_ERROR) == 0 && bp->data[510] == 0x55 &&
+  ok = bp != 0 && (bp->flags & B_ERROR) == 0 && bp->data[510] == 0x55 &&
        bp->data[511] == 0xAA && fat32_taste(bp->data, &id, &name);
   if (ok) {
     clean_into(label, VOLUME_NAME_MAX, (const char *)name, 11);
@@ -488,7 +493,7 @@ int storage_recognise(uint dev, const char *type, struct vfs_mount *m) {
 
   if (asked_for(type, "fat32")) {
     bp = bread(dev, 0);
-    fat = (bp->flags & B_ERROR) == 0 && fat32_taste(bp->data, 0, 0);
+    fat = bp != 0 && (bp->flags & B_ERROR) == 0 && fat32_taste(bp->data, 0, 0);
     brelse(bp);
     if (fat) {
       fat32_init(dev);

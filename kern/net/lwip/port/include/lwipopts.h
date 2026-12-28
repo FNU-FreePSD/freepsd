@@ -63,6 +63,7 @@
 #define ETHARP_SUPPORT_STATIC_ENTRIES 0
 
 #define LWIP_HOOK_FILENAME "lwip_hooks.h"
+#define LWIP_HOOK_LOOPBACK_REUSE proninx_loopback_reuse
 #define LWIP_HOOK_DNS6_SERVER proninx_dns6_server
 #define LWIP_HOOK_IP6_ROUTE proninx_ip6_route
 #define LWIP_HOOK_ND6_GET_GW proninx_ip6_gateway

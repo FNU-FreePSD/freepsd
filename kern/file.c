@@ -1,5 +1,5 @@
 #include "file.h"
-#include "blockdev.h"
+#include "vfs.h"
 #include "inc/open.h"
 #include "proc.h"
 #include "inc/stat.h"
@@ -23,7 +23,7 @@ void fileinit(void) {
 struct file *filealloc(void) {
   struct proc *p = curproc;
   uint ruid = p != 0 ? p->p_p->ruid : 0;
-  struct file *f = malloc(sizeof(*f), M_FILE, M_WAITOK | M_ZERO);
+  struct file *f = malloc(sizeof(*f), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
 
   if (f == 0)
     return 0;
@@ -156,11 +156,12 @@ static int vn_transfer(struct file *f, struct uio *uio, uint64_t *offp,
   int saved = p->ioflag, r;
 
   p->ioflag = ((f->flags & FNU_OPEN_UNCACHED) ? PIO_NOREUSE : 0) |
-              (through ? PIO_SYNC : 0);
+              (through ? PIO_SYNC : 0) | (offp != &f->off ? PIO_POSITIONED : 0);
   r = op(f, uio, offp);
   p->ioflag = saved;
-  if (r > 0 && through && f->ip->type != FNU_TYPE_DEVICE)
-    blockdev_flush(file_device(f));
+  if (r > 0 && through && f->ip->type != FNU_TYPE_DEVICE &&
+      vfs_sync_dev(file_device(f)) < 0)
+    return -FNU_ERR_IO;
   return r;
 }
 

@@ -155,8 +155,9 @@ void *kheap_alloc(size_t bytes, size_t guard, int flags) {
   char *pg;
   int r;
 
-  if (!kheap.ready || bytes == 0 ||
-      (s = malloc(sizeof(*s), M_VM, (flags & M_NOWAIT) | M_ZERO)) == 0)
+  if (!kheap.ready || bytes == 0 || bytes > KHEAP_SIZE || guard > KHEAP_SIZE ||
+      PGROUNDUP(bytes) > KHEAP_SIZE - PGROUNDUP(guard) ||
+      (s = malloc(sizeof(*s), M_VM, M_NOWAIT | M_ZERO)) == 0)
     return 0;
   s->guard = PGROUNDUP(guard);
   s->len = s->guard + PGROUNDUP(bytes);
@@ -168,10 +169,10 @@ void *kheap_alloc(size_t bytes, size_t guard, int flags) {
     return 0;
   }
   for (va = s->va + s->guard; va < s->va + s->len; va += PGSIZE) {
-    pg = (flags & M_NOWAIT) ? page_alloc() : page_alloc_wait(0);
+    pg = (flags & (M_NOWAIT | M_CANFAIL)) ? page_alloc_optional() : page_alloc_wait(0);
     if (pg == 0 && !(flags & M_NOWAIT)) {
       settle();
-      pg = page_alloc_wait(0);
+      pg = (flags & M_CANFAIL) ? page_alloc_optional() : page_alloc_wait(0);
     }
     if (pg != 0) {
       mtx_enter(&kheap.lock);

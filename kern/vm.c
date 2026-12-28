@@ -211,7 +211,7 @@ pte_t *hat_alloc(void) {
   pte_t *pgdir;
   int i;
 
-  if ((pgdir = (pte_t *)page_alloc()) == 0)
+  if ((pgdir = (pte_t *)page_alloc_optional()) == 0)
     return 0;
   memset(pgdir, 0, PGSIZE);
   for (i = NPTENTRIES / 2; i < NPTENTRIES; i++)
@@ -332,7 +332,7 @@ int map_sigcode(pte_t *pgdir, uintptr_t va, const char *code, uint len) {
 
   if (len > PGSIZE)
     return -1;
-  if ((mem = page_alloc()) == 0)
+  if ((mem = page_alloc_optional()) == 0)
     return -1;
   memset(mem, 0xcc, PGSIZE);
   memmove(mem, code, len);

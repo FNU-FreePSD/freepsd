@@ -603,7 +603,11 @@ static int xhci_new_device(struct usb_device *dev) {
   id = XHCI_TRB_GET_SLOT(sc->cmd_evt.control);
   if (id == 0 || id > sc->maxslots)
     return -1;
-  s = malloc(sizeof(*s), M_DEVBUF, M_WAITOK | M_ZERO);
+  s = malloc(sizeof(*s), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (s == 0) {
+    command(sc, 0, 0, XHCI_TRB_TYPE(XHCI_CMD_DISABLE_SLOT) | XHCI_TRB_SLOT(id));
+    return -1;
+  }
   s->id = (int)id;
   s->dev = dev;
   mtx_enter(&sc->lock);
@@ -617,6 +621,7 @@ static int xhci_new_device(struct usb_device *dev) {
   s->ctlbuf = dma_page(sc, &s->ctlbuf_phys);
   if (s->devctx == 0 || s->inctx == 0 || s->ctlbuf == 0 ||
       ring_init(sc, &s->ring[1]) < 0) {
+    command(sc, 0, 0, XHCI_TRB_TYPE(XHCI_CMD_DISABLE_SLOT) | XHCI_TRB_SLOT(id));
     slot_release(sc, s);
     dev->hcpriv = 0;
     return -1;
@@ -1642,7 +1647,9 @@ static void xhci_bus_suspend(struct usb_bus *bus) {
   uint32_t port, v, mine[8] = {0};
   int i, n;
 
-  live = malloc((sc->maxslots + 1) * sizeof(*live), M_DEVBUF, M_WAITOK | M_ZERO);
+  live = malloc((sc->maxslots + 1) * sizeof(*live), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (live == 0)
+    return;
   n = live_slots(sc, live);
   for (i = 0; i < n; i++)
     slot_quiesce(sc, live[i]);

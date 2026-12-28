@@ -9,6 +9,7 @@
 #include <fnu/sys.h>
 #include <util.h>
 #include "inc/product.h"
+#include "inc/bootart.h"
 
 static void padzero(char *s) {
   int len = strlen(s);
@@ -229,48 +230,6 @@ static void print_palette(int columns) {
   }
   out_str("\n");
 }
-
-static const char *logo_wide[] = {
-    "",
-    "                   _-~\\_",
-    "        )~~~~\\_    )\\)(/\\-----\\____",
-    "       |  \"\\). ~-/~              \"~\"~--__",
-    "       )   /',(                         `\\-",
-    "        \\\\_//`     _,_,-)            (o)  ~\\",
-    "        _/~`        \"~~`              `-'   \\_",
-    "      _)`                                    (\\",
-    "     _/                                   |  )|",
-    "    _(                                    |  /|",
-    "   ,^                                    _( _ /",
-    " _/'                             ___  __/~_.-'",
-    "_(                                 ~~~^   `-'",
-    "'                                   ___/~`",
-    "                               /^(~/~\\\\",
-    "                                      _\\",
-    "                                       )",
-    "                                       )",
-    0,
-};
-
-static const char *logo_small[] = {
-    "             .-..-.",
-    "           /'---'''----_",
-    "          |             \\",
-    "          //    --   (o) |",
-    "         //              /",
-    "       //            '--'",
-    "      //               \\",
-    "     /                 /",
-    "   //                  |",
-    "   /                   |",
-    "  |                   |",
-    " |                    |",
-    " |                    |",
-    " \\\\                _ /",
-    "  \\\\        _-\\ _ -'||_",
-    "   '-------'  '''\\_-\\-'",
-    0,
-};
 
 static void format_hz(uint64 hz, char *buf, size_t len) {
   char a[16], b[16];

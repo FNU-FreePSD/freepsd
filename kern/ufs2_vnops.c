@@ -495,9 +495,9 @@ static void ufs_start(struct vfs_mount *m) {
     ufs2_mount_ro(&m->ufs2, m->on);
 }
 
-static void ufs_unmount(const struct vfs_mount *m) { ufs2_unmount(&m->ufs2); }
+static int ufs_unmount(const struct vfs_mount *m) { return ufs2_unmount(&m->ufs2); }
 
-static void ufs_sync(const struct vfs_mount *m) { ufs2_sync(&m->ufs2); }
+static int ufs_sync(const struct vfs_mount *m) { return ufs2_sync(&m->ufs2); }
 
 static int ufs_mount_update(struct vfs_mount *m, int flags) {
   if (flags & FNU_MNT_RDONLY)

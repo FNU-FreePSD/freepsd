@@ -651,10 +651,10 @@ static int ide_flush(uint unit) {
   struct buf flush, **cursor;
   int r;
 
-  if (unit >= IDE_DEVICES || disk_sectors[unit] == 0 || disk_flush[unit] == 0 ||
-      !disk_dirty[unit])
+  if (unit >= IDE_DEVICES || disk_sectors[unit] == 0)
+    return -1;
+  if (disk_flush[unit] == 0)
     return 0;
-  disk_dirty[unit] = 0;
   memset(&flush, 0, sizeof(flush));
   initsleeplock(&flush.lock, "ideflush");
   acquiresleep(&flush.lock);
@@ -662,6 +662,12 @@ static int ide_flush(uint unit) {
   flush.dev = makedev(ide_major, unit);
   channel = &channels[channel_for(unit)];
   mtx_enter(&channel->lock);
+  if (!disk_dirty[unit]) {
+    mtx_leave(&channel->lock);
+    releasesleep(&flush.lock);
+    return 0;
+  }
+  disk_dirty[unit] = 0;
   for (cursor = &channel->queue; *cursor; cursor = &(*cursor)->qnext)
     ;
   *cursor = &flush;
@@ -669,12 +675,13 @@ static int ide_flush(uint unit) {
     ide_next(channel);
   while ((flush.flags & (B_VALID | B_ERROR)) == 0)
     msleep(&flush, &channel->lock, PRIBIO, "ideflush", 0);
+  r = (flush.flags & B_ERROR) ? -1 : 0;
+  if (r < 0)
+    disk_dirty[unit] = 1;
   mtx_leave(&channel->lock);
   releasesleep(&flush.lock);
-  r = (flush.flags & B_ERROR) ? -1 : 0;
   if (r < 0) {
     printf("IDE: drive %d flush cache command failed\n", unit);
-    disk_dirty[unit] = 1;
   }
   return r;
 }

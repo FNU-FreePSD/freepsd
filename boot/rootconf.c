@@ -51,19 +51,20 @@ const char *env_get(struct bootenv *e, const char *name) {
 
 // a later value takes the place of the earlier
 int env_set(struct bootenv *e, const char *name, const char *value) {
-  uint32 n = len(name), v = len(value), i, gone;
+  uint32 n = len(name), v = len(value), i, gone = 0;
   char *old = env_find(e, name);
 
-  if (old != 0) {
+  if (old != 0)
     gone = len(old) + 1;
+  if (e->len - gone + n + 1 + v + 2 > e->size)
+    return -1;
+  if (old != 0) {
     for (i = (uint32)(old - e->buf); i + gone <= e->len; i++)
       e->buf[i] = e->buf[i + gone];
     e->len -= gone;
     e->buf[e->len] = 0;
   }
 
-  if (e->len + n + 1 + v + 2 > e->size)
-    return -1;
   for (i = 0; i < n; i++)
     e->buf[e->len++] = name[i];
   e->buf[e->len++] = '=';

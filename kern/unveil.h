@@ -27,7 +27,7 @@ void unveil_start(struct lookup_unveil *lu, struct inode *dp);
 void unveil_component(struct lookup_unveil *lu, struct inode *dp, int dotdot);
 int unveil_final(struct lookup_unveil *lu, struct inode *ip, struct inode *dp,
                  const char *name);
-void unveil_copy(struct process *from, struct process *to);
+int unveil_copy(struct process *from, struct process *to);
 void unveil_destroy(struct process *pr);
 
 #endif

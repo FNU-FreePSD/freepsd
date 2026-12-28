@@ -76,7 +76,7 @@ static int fat_fill(struct inode *ip, uint64_t to) {
   char *blank;
   uint64_t at = ip->size;
 
-  if ((blank = page_alloc()) == 0)
+  if ((blank = page_alloc_optional()) == 0)
     return FNU_ERR_NOMEMORY;
   memset(blank, 0, PGSIZE);
   while (at < to) {
@@ -330,14 +330,14 @@ static const struct vnodeops fat32_vnops = {
     .pathconf = fat_pathconf,
 };
 
-static void fat_unmount(const struct vfs_mount *m) { fat32_forget((int)m->dev); }
+static int fat_unmount(const struct vfs_mount *m) { return fat32_forget((int)m->dev); }
 
-static void fat_sync(const struct vfs_mount *m) { fat32_sync((int)m->dev); }
+static int fat_sync(const struct vfs_mount *m) { return fat32_sync((int)m->dev); }
 
 // remount
 static int fat_update(struct vfs_mount *m, int flags) {
   if (flags & FNU_MNT_RDONLY)
-    fat32_quiesce((int)m->dev);
+    return fat32_quiesce((int)m->dev);
   return 0;
 }
 

@@ -89,6 +89,11 @@ struct efi_text_input {
   void *wait_for_key;
 };
 
+struct efi_text_mode {
+  int32 max_mode, mode, attribute, column, row;
+  uint8 visible;
+};
+
 struct efi_text_output {
   efi_status(EFIAPI *reset)(struct efi_text_output *, uint8);
   efi_status(EFIAPI *output_string)(struct efi_text_output *, efi_char *);
@@ -101,7 +106,7 @@ struct efi_text_output {
   efi_status(EFIAPI *set_cursor_position)(struct efi_text_output *, efi_uintn,
                                           efi_uintn);
   efi_status(EFIAPI *enable_cursor)(struct efi_text_output *, uint8);
-  void *mode;
+  struct efi_text_mode *mode;
 };
 
 struct efi_boot_services {
@@ -184,6 +189,14 @@ struct efi_configuration_table {
   void *vendor_table;
 };
 
+struct efi_runtime_services {
+  struct efi_table_header hdr;
+  void *get_time, *set_time, *get_wakeup_time, *set_wakeup_time;
+  void *set_virtual_address_map, *convert_pointer, *get_variable;
+  void *get_next_variable_name, *set_variable, *get_next_high_monotonic_count;
+  void (EFIAPI *reset_system)(uint32, efi_status, efi_uintn, void *);
+};
+
 struct efi_system_table {
   struct efi_table_header hdr;
   efi_char *firmware_vendor;
@@ -195,7 +208,7 @@ struct efi_system_table {
   struct efi_text_output *con_out;
   efi_handle standard_error_handle;
   struct efi_text_output *std_err;
-  void *runtime_services;
+  struct efi_runtime_services *runtime_services;
   struct efi_boot_services *boot_services;
   efi_uintn table_entries;
   struct efi_configuration_table *configuration_table;

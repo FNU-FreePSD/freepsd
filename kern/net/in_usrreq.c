@@ -69,13 +69,15 @@ static int endpoint_of(const struct sockaddr_any *a, struct fnu_network_endpoint
 }
 
 static int in_attach(struct socket *so) {
-  struct inpcb *inp = malloc(sizeof(*inp), M_FILE, M_WAITOK | M_ZERO);
+  struct inpcb *inp = malloc(sizeof(*inp), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
   int r;
 
   if (so->type == FNU_SOCKET_RAW && curproc->p_p->uid != 0) {
     free(inp, M_FILE);
     return FNU_ERR_NOTPERMITTED;
   }
+  if (inp == 0)
+    return FNU_ERR_NOBUFFERS;
   r = so->type == FNU_SOCKET_STREAM ? proninx_tcp_open(&inp->tcp)
       : so->type == FNU_SOCKET_RAW  ? proninx_dgram_raw_open(&inp->dgram, so->protocol)
                                     : proninx_dgram_open(&inp->dgram, so->domain);
@@ -153,7 +155,13 @@ static int in_accept(struct socket *so, int nonblock, struct socket **out) {
   if ((r = proninx_tcp_accept(inp->tcp, nonblock ? 0 : sotimeo(so->rcvtimeo), &t)) < 0)
     return -r;
   ns = soalloc(so->domain, so->type, so->usrreqs);
-  ninp = malloc(sizeof(*ninp), M_FILE, M_WAITOK | M_ZERO);
+  ninp = malloc(sizeof(*ninp), M_FILE, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (ns == 0 || ninp == 0) {
+    free(ns, M_FILE);
+    free(ninp, M_FILE);
+    proninx_tcp_close(t);
+    return FNU_ERR_NOBUFFERS;
+  }
   ninp->tcp = t;
   ninp->family = so->domain;
   ns->pcb = ninp;
@@ -196,20 +204,14 @@ static int in_send(struct socket *so, struct uio *uio, const struct sockaddr_any
       return -n;
     if (to == 0 && !inp->haspeer)
       return -FNU_ERR_NEEDADDRESS;
-    buf = malloc(want > 0 ? want : 1, M_TEMP, M_WAITOK);
-    if (uiomove(buf, want, uio) != 0)
-      n = -FNU_ERR_FAULT;
-    else
-      n = proninx_dgram_sendto(inp->dgram, buf, (uint)want, to != 0 ? &ep : 0,
-                             (flags & FNU_SEND_LOCALNET) != 0);
-    free(buf, M_TEMP);
-    return n;
+    return proninx_dgram_sendto(inp->dgram, uio, to != 0 ? &ep : 0,
+                                (flags & FNU_SEND_LOCALNET) != 0);
   }
   if (to != 0)
     return -FNU_ERR_CONNECTED;
   if (want == 0)
     return 0;
-  if ((buf = page_alloc()) == 0)
+  if ((buf = page_alloc_optional()) == 0)
     return -FNU_ERR_NOMEMORY;
   while (done < want) {
     size_t chunk = want - done > PGSIZE ? PGSIZE : want - done;
@@ -249,7 +251,7 @@ static int in_receive(struct socket *so, struct uio *uio, struct sockaddr_any *f
     n = (int)(want < d->len ? want : d->len);
     if (d->len > want)
       *flagsp |= FNU_RECV_CUT;
-    if (n > 0 && uiomove(d->data, (size_t)n, uio) != 0)
+    if (n > 0 && uiomove((void *)d->data, (size_t)n, uio) != 0)
       n = -FNU_ERR_FAULT;
     if (from != 0)
       addr_of(&d->peer, from);
@@ -258,7 +260,7 @@ static int in_receive(struct socket *so, struct uio *uio, struct sockaddr_any *f
   }
   if (want == 0)
     return 0;
-  if ((buf = page_alloc()) == 0)
+  if ((buf = page_alloc_optional()) == 0)
     return -FNU_ERR_NOMEMORY;
   while (uio->uio_resid > 0) {
     chunk = uio->uio_resid > PGSIZE ? PGSIZE : uio->uio_resid;

@@ -60,8 +60,8 @@ struct vfsops {
   const char *name;
   const struct vnodeops *vnops;
   void (*start)(struct vfs_mount *m);
-  void (*unmount)(const struct vfs_mount *m);
-  void (*sync)(const struct vfs_mount *m);
+  int (*unmount)(const struct vfs_mount *m);
+  int (*sync)(const struct vfs_mount *m);
   int (*update)(struct vfs_mount *m, int flags);
   int (*statfs)(const struct vfs_mount *m, struct fnu_fsstat *st);
 };

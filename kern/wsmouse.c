@@ -273,9 +273,15 @@ const char *wsmouse_name(int unit) {
 }
 
 int wsmouse_new(void) {
-  struct wsmouse_softc *sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
+  struct wsmouse_softc *sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_CANFAIL | M_ZERO);
+  if (sc == 0)
+    return -1;
 
   sc->unit = alloc_unr(&ws.units);
+  if (sc->unit < 0) {
+    free(sc, M_DEVBUF);
+    return -1;
+  }
   snprintf(sc->name, sizeof(sc->name), "wsmouse%d", sc->unit);
   mtx_enter(&ws.lock);
   sc->next = ws.list;

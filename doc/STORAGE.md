@@ -47,23 +47,57 @@ The first device to claim a name keeps it. Duplicates are reported.
 
 ## Buffer cache
 
-The cache takes a sixteenth of memory and is hashed on device and block
-number. Buffers sit on three queues as in 4.4BSD: free, AGE and dirty.
-Requests are at most `MAXPHYS` (64 KB). Read-ahead only kicks in for
-sequential reads. Full blocks are delayed writes and go out in 64 KB
-clusters. The rest waits for the 30 second syncer, `sync(2)` or an unmount.
+The cache hashes buffers by device, owner and logical block number. Each
+group of hash buckets has its own lock and free and AGE lists. The shared
+lock protects allocation, the dirty list, pins and the device index used
+to reconcile raw I/O with cached blocks. Take the shared lock before a
+group lock when both are needed.
+
+Requests are limited by `MAXPHYS` and the device's transfer limit. Full
+blocks are delayed writes and can be clustered. The rest waits for the
+30 second syncer, `sync(2)` or an unmount.
 
 `O_DIRECT` (`FNU_OPEN_UNCACHED`) still uses the cache but does not keep the
 data. `O_SYNC` (`FNU_OPEN_WRITETHROUGH`) writes at once and flushes the disk
 cache. Block numbers are 64 bit all the way down.
+
+Raw disk `pread(2)` and `pwrite(2)` use private staging buffers. Reads can
+overlap. A write waits for requests touching the same sectors, including
+partial sectors. Operations using the shared file offset hold the inode lock.
+
+## Disk latency
+
+Use `sysctl -a` to discover the read-only `hw.disk.<name>.*` entries. For
+example, on a machine with an NVMe disk named `sd0`:
+
+```sh
+sysctl hw.disk.sd0.read hw.disk.sd0.write hw.disk.sd0.fsync
+sysctl hw.disk.sd0.slot hw.disk.sd0.command
+```
+
+Each entry reports `count`, `errors`, `p50_us`, `p95_us` and `p99_us`.
+Counts accumulate from disk publication and include failed operations.
+Percentiles are nearest ranks rounded up to the upper bound of a histogram
+interval. There are four intervals per doubling of time. A zero count
+means no samples, and all three percentiles are then zero.
+
+- `read` and `write` time the physical disk strategy, including requests
+  forwarded by partitions. Cache hits do not issue a disk request.
+- `fsync` measures file descriptor synchronization through the filesystem
+  and disk flush. A system-wide sync does not count as a file sync.
+- NVMe `slot` measures only submissions that waited for a full queue.
+  NVMe `command` measures each I/O command from submission to completion
+  processing, including flushes. A large transfer may use multiple commands.
 
 ## Disk drivers
 
 - IDE attaches only to PCI class 01:01 controllers, in compatibility or
   native mode. It uses bus master DMA when there is one and LBA48 when
   needed.
-- AHCI and NVMe use DMA. NVMe uses PRP lists, honours MDTS and keeps
-  several commands in flight.
+- AHCI and NVMe use DMA. NVMe uses PRP lists and honours MDTS. The driver
+  negotiates queue pairs with the controller and assigns submissions by CPU.
+  The shared interrupt checks each active completion queue and wakes the
+  waiter for the completed command.
 - USB mass storage uses READ(16)/WRITE(16) on big disks and 64 KB transfers
   from DMA memory below 4 GB. Devices on the quirk list
   (`kern/usb/usb_quirk.c`, or `hw.usb.quirk.N` from the loader) get no
