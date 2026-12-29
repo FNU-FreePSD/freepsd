@@ -8,6 +8,25 @@
 #include "mutex.h"
 #include "x86.h"
 
+// The control queue has one command in flight. Its DMA buffers share the
+// directly mapped queue page, since callers may use a virtually mapped stack.
+struct gpu_control {
+  struct vring_used used;
+  union {
+    struct virtio_gpu_resource_create_2d create;
+    struct virtio_gpu_resource_attach_backing attach;
+    struct virtio_gpu_set_scanout scanout;
+    struct virtio_gpu_transfer_to_host_2d transfer;
+    struct virtio_gpu_resource_flush flush;
+    struct virtio_gpu_resource_detach_backing detach;
+    struct virtio_gpu_resource_unref unref;
+    struct virtio_gpu_ctrl_hdr header;
+  } command;
+  struct virtio_gpu_resp_display_info response;
+};
+
+_Static_assert(sizeof(struct gpu_control) <= PGSIZE / 2, "GPU control queue too large");
+
 struct vtgpu_softc {
   struct device *dev;
   struct mutex lock;
@@ -17,8 +36,9 @@ struct vtgpu_softc {
   uint32_t notify_mult;
   struct vring_desc *desc;
   struct vring_avail *avail;
-  struct vring_used *used;
+  struct gpu_control *control;
   uint16_t last_used;
+  int timed_out;
   uchar *pixels;
   uint64_t phys;
   uint width, height, pitch;
@@ -41,12 +61,21 @@ static int virtio_gpu_exec(struct vtgpu_softc *sc, void *cmd, uint32_t cmd_sz,
   uint16_t avail_idx;
   int timeout;
 
+  struct gpu_control *control = sc->control;
+  if (cmd_sz > sizeof(control->command) || resp_sz > sizeof(control->response))
+    return -1;
   mtx_enter(&sc->lock);
-  sc->desc[0].address = V2P(cmd);
+  if (sc->timed_out) {
+    mtx_leave(&sc->lock);
+    return -1;
+  }
+  memcpy(&control->command, cmd, cmd_sz);
+  memset(&control->response, 0, resp_sz);
+  sc->desc[0].address = V2P(&control->command);
   sc->desc[0].length = cmd_sz;
   sc->desc[0].flags = 1; // VRING_DESC_F_NEXT
   sc->desc[0].next = 1;
-  sc->desc[1].address = V2P(resp);
+  sc->desc[1].address = V2P(&control->response);
   sc->desc[1].length = resp_sz;
   sc->desc[1].flags = 2; // VRING_DESC_F_WRITE
   sc->desc[1].next = 0;
@@ -56,14 +85,18 @@ static int virtio_gpu_exec(struct vtgpu_softc *sc, void *cmd, uint32_t cmd_sz,
   sc->avail->index = avail_idx + 1;
   mb();
   *sc->notify = 0;
-  for (timeout = 100000; sc->used->index == sc->last_used && --timeout > 0;)
+  for (timeout = 100000; control->used.index == sc->last_used && --timeout > 0;)
     delay(10);
   if (timeout == 0) {
+    // The device may still own both buffers.
+    sc->timed_out = 1;
     mtx_leave(&sc->lock);
     printf("%s: command timeout\n", sc->dev->name);
     return -1;
   }
-  sc->last_used = sc->used->index;
+  mb();
+  sc->last_used = control->used.index;
+  memcpy(resp, &control->response, resp_sz);
   mtx_leave(&sc->lock);
   return 0;
 }
@@ -155,9 +188,10 @@ static int gpu_device_up(struct vtgpu_softc *sc) {
   c->queue_size = VTGPU_QSIZE;
   memset(sc->desc, 0, PGSIZE);
   sc->last_used = 0;
+  sc->timed_out = 0;
   c->queue_desc = V2P(sc->desc);
   c->queue_driver = V2P(sc->avail);
-  c->queue_device = V2P(sc->used);
+  c->queue_device = V2P(&sc->control->used);
   c->queue_enable = 1;
   mb();
   sc->notify = (volatile uint16_t *)(sc->notify_base +
@@ -319,7 +353,7 @@ static int virtio_gpu_attach(struct device *dev) {
   sc->notify_mult = notify_mult;
   sc->desc = (struct vring_desc *)q;
   sc->avail = (struct vring_avail *)(q + VTGPU_QSIZE * sizeof(struct vring_desc));
-  sc->used = (struct vring_used *)(q + PGSIZE / 2);
+  sc->control = (struct gpu_control *)(q + PGSIZE / 2);
   if (gpu_device_up(sc) < 0 || gpu_display_size(sc, &w, &h) < 0 ||
       gpu_mode(sc, w, h) < 0) {
     printf("%s: no display could be made\n", dev->name);

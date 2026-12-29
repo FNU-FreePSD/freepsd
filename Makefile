@@ -287,8 +287,11 @@ USER_BINS+=${OBJDIR}/user/sh
 USER_BINS+=${OBJDIR}/${src:R}
 .endfor
 # MULTI-FILE PROGRAMS
-PROGS=tr pax dd hexdump compress vi cp mv cmp xargs ls find grep sed diff awk install unifdef pr vis lam rs banner ed patch \
+PROGS=fnuinstall tr pax dd hexdump compress vi cp mv cmp xargs ls find grep sed diff awk install unifdef pr vis lam rs banner ed patch \
 	ssh sshd sftp ssh-keygen sshtest
+PROG_fnuinstall_DIR=user/fnuinstall
+PROG_fnuinstall_SRCS=main.c dialog.c disk.c
+PROG_fnuinstall_LIBS=crypt
 PROG_tr_DIR=user/tr
 PROG_tr_SRCS=tr.c str.c
 PROG_pax_DIR=user/pax
@@ -388,7 +391,7 @@ LIBS.mathtest=m
 IMAGES=${PRONINX_IMG} ${FS_IMG}
 
 .SUFFIXES:
-.PHONY: default all clean format font ci smoke qemu qemu-uefi qemu-debug lldb
+.PHONY: installer default all clean format font ci smoke qemu qemu-disk qemu-live qemu-uefi qemu-debug lldb
 .MAIN: default
 default: ${IMAGES}
 all: default
@@ -747,6 +750,12 @@ ${KERNEL_BOOT}: ${KERNEL}
 ${PRONINX_IMG}: ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${BOOTX64} ${KERNEL_BOOT} ${FS_IMG} ${OBJDIR}/root.stamp ${MKIMG} tools/mkimage.sh tools/mkufs.sh
 	@mkdir -p ${.TARGET:H}
 	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${.CURDIR}/tools/mkimage.sh ${MKIMG} ${.TARGET} ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} ${ROOT_TREE} "$$(cat ${ROOT_UUID})"
+installer: ${OBJDIR}/INSTALL.img
+${OBJDIR}/INSTALL.img: ${PRONINX_IMG}
+	@set -eu; tree=$$(mktemp -d); trap 'rm -rf "$$tree"' EXIT; \
+	cp -Rp ${ROOT_TREE}/. "$$tree"; mkdir -p "$$tree/boot"; \
+	printf '%s\n' boot_install=YES boot_ramdisk=YES autoboot_delay=NO > "$$tree/boot/loader.conf"; \
+	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh tools/mkimage.sh ${MKIMG} ${.TARGET} ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} "$$tree" "$$(cat ${ROOT_UUID})"
 ci: ${IMAGES}
 	test -s ${PRONINX_IMG}
 	test -s ${FS_IMG}
@@ -757,8 +766,22 @@ clean:
 format:
 	./format.sh
 QEMU_EXTRA_OPTS?=
-qemu: ${IMAGES}
-	${QEMU} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw ${QEMU_EXTRA_OPTS} -serial mon:stdio
+QEMU_DISK?=${OBJDIR}/qemu-disk.img
+QEMU_DISK_SIZE?=1G
+QEMU_RUN=${QEMU} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS} -serial mon:stdio
+QEMU_TARGET_DRIVE=-drive file="${QEMU_DISK}",if=none,id=target,format=raw \
+	-device nvme,drive=target,serial=target,bootindex=2
+
+qemu: installer
+	@if [ ! -e "${QEMU_DISK}" ]; then \
+		qemu-img create -f raw "${QEMU_DISK}" "${QEMU_DISK_SIZE}"; \
+	fi
+	${QEMU_RUN} -m 1G -drive file=${OBJDIR}/INSTALL.img,if=none,id=media,format=raw,snapshot=on \
+		-device nvme,drive=media,serial=installer,bootindex=1 ${QEMU_TARGET_DRIVE}
+qemu-disk:
+	${QEMU_RUN} -m 1G ${QEMU_TARGET_DRIVE}
+qemu-live: ${IMAGES}
+	${QEMU_RUN} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw
 qemu-uefi: ${IMAGES}
 	sh ${.CURDIR}/tools/run-uefi.sh ${QEMU} ${PRONINX_IMG} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS}
 smoke: ${IMAGES}

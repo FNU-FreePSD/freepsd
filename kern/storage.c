@@ -321,6 +321,11 @@ void storage_mountroot(uint ramdisk) {
   int ro, nosuid, found;
   uint dev, part;
 
+  if (getenv_flag("boot_install")) {
+    if (ramdisk == 0 || root_on(ramdisk, "", 0, 0) < 0)
+      panic("installer needs a live RAM disk");
+    return;
+  }
   if (getenv_flag("boot_ramdisk")) {
     if (ramdisk != 0 && root_on(ramdisk, "", 0, 0) == 0)
       return;

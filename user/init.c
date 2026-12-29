@@ -602,6 +602,24 @@ static void console_setup(void) {
       sleep(STALL_SECONDS);
 }
 
+static state_t installer(void) {
+  pid_t child = fork();
+  int status;
+
+  if (child == 0) {
+    char *args[] = {"/usr/bin/fnuinstall", 0};
+    sigprocmask(SIG_SETMASK, &nothing, 0);
+    if (login_tty(0) == 0)
+      execv(args[0], args);
+    warn("installer");
+    _exit(1);
+  }
+  if (child > 0 && waitpid(child, &status, 0) == child &&
+      WIFEXITED(status) && WEXITSTATUS(status) == 0)
+    return s_reboot;
+  return s_poweroff;
+}
+
 int main(int argc, char **argv) {
   int single = argc > 1 && strcmp(argv[1], "-s") == 0;
 
@@ -613,6 +631,8 @@ int main(int argc, char **argv) {
   read_init_conf();
   catch_signals();
   watch_signals();
+  if (argc > 1 && strcmp(argv[1], "-i") == 0)
+    transition(installer());
   transition(single || start_single ? s_single_user : s_multi_user);
   return 0;
 }

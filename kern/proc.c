@@ -872,7 +872,9 @@ static void start_init(void) {
     panic("no root");
   vfs_attach_boot();
   msgbuf_restore();
-  if (getenv_flag("boot_single"))
+  if (getenv_flag("boot_install"))
+    argv[1] = "-i";
+  else if (getenv_flag("boot_single"))
     argv[1] = "-s";
   if (exec(argv[0], argv, envp) != 0)
     panic("no %s", argv[0]);

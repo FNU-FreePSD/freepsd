@@ -138,21 +138,7 @@ void dma_free(void *p) {
 static uint64_t msgbuf_phys;
 
 static void carve_msgbuf(void) {
-  const struct fnu_bootinfo *bi = bootinfo();
-  uint64_t bytes = PGROUNDUP(msgbuf_bytes()), at = phys_top - bytes;
-  uint i;
-
-  if (phys_top < bytes || ncarved >= NCARVE)
-    return;
-  for (i = 0; i < bi->memranges; i++)
-    if (bi->mem[i].type == FNU_MEM_RAM && bi->mem[i].base <= at &&
-        bi->mem[i].base + bi->mem[i].length >= phys_top) {
-      carved[ncarved].base = at;
-      carved[ncarved].end = phys_top;
-      ncarved++;
-      msgbuf_phys = at;
-      return;
-    }
+  msgbuf_phys = carve_ram(PGROUNDUP(msgbuf_bytes()), PGSIZE);
 }
 
 uint64_t msgbuf_reserved(void) { return msgbuf_phys; }
@@ -325,10 +311,12 @@ void page_init(void *vstart) {
   page_pool.locked = 0;
   detect_memory();
   phys_temporary_top = PGROUNDUP((uintptr_t)V2P(vstart));
+  // Boot modules already contain live data. Reserve them before taking
+  // any high memory for the message buffer, DMA or the buffer cache.
+  carve_modules();
   carve_msgbuf();
   contig_reserve();
   bufmem_reserve();
-  carve_modules();
   carve_piglet();
   mtx_init(&dma.lock, "dma");
   dma.base = carve_ram_below((uint64_t)DMA_SLOTS * DMA_SLOT, DMA_SLOT, 0x100000000ULL);

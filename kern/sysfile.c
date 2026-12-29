@@ -1,4 +1,5 @@
 #include "defs.h"
+#include "blockdev.h"
 #include "fs.h"
 #include "malloc.h"
 #include "file.h"
@@ -162,6 +163,25 @@ static int ioctl_file(struct proc *p, const register_t *uap, register_t *retval 
     uint64_t sectors = blockdev_device_size(makedev(f->ip->major, f->ip->minor));
     uint32_t sector = FNU_BLOCKDEV_SECTOR_SIZE;
 
+    if (cmd == FNU_DISKSTATUS) {
+      uint dev = file_device(f);
+      struct fnu_diskstatus status = {0};
+      const char *uuid = kgetenv("boot.partuuid");
+
+      if (blockdev_ident(dev, &status.info) < 0)
+        return FNU_ERR_NODEVICE;
+      if (partition_is(dev))
+        status.flags |= FNU_DISK_PARTITION;
+      if (uuid && partition_disk(partition_by_uuid(uuid)) == dev) {
+        status.flags |= FNU_DISK_BOOT;
+        if (getenv_flag("boot_install"))
+          status.flags |= FNU_DISK_INSTALL;
+      }
+      if (blockdev_busy(dev))
+        status.flags |= FNU_DISK_BUSY;
+      return copyout(p->p_p->pgdir, arg_val, &status, sizeof(status)) < 0
+                 ? FNU_ERR_FAULT : 0;
+    }
     if (cmd == FNU_DISKSIZE) {
       sectors *= FNU_BLOCKDEV_SECTOR_SIZE;
       return copyout(p->p_p->pgdir, arg_val, &sectors, sizeof(sectors)) < 0 ? FNU_ERR_FAULT : 0;

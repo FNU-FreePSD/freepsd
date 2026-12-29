@@ -29,6 +29,7 @@ static volatile int panicked;
  * log helpers) must hold tty_lock while they emit. */
 static struct {
   int serialised;
+  int installer;
 } console_state;
 
 static void cons_put(int c, void *arg __unused) {
@@ -473,6 +474,10 @@ static void consputc_raw(int c) {
   } else {
     comcnputc(c);
   }
+  // Keep the installer's full-screen dialogs intact during device events.
+  // Kernel messages still go to the log and the serial port.
+  if (console_state.installer && !panicked)
+    return;
   // VT_CONSWINDOW
   if (c == '\n')
     vtputc(&vts[0], '\r');
@@ -1758,6 +1763,7 @@ void console_enable_input(void) {
   console_sysctl();
   console_choose();
   cn_tp = &vts[consvt].tty;
+  console_state.installer = getenv_flag("boot_install");
   console_state.serialised = 1;
 
   devfs_add("console", FNU_TYPE_DEVICE, CONSOLE, -1, 0666);

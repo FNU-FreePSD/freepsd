@@ -89,24 +89,52 @@ This licensing policy is intentional and applies to the project as a whole.
 bmake
 ```
 
+### Install on a disk
+
+Run `bmake installer` to build `obj/INSTALL.img`. Boot this image from
+USB or as the first QEMU disk. It starts the installer from a RAM disk
+and needs a separate target disk at least as large as the image.
+
+The welcome screen offers **Start installation**, **Exit to shell** and
+**Reboot**. Start installation opens the guided whole-disk installer.
+Use the arrow keys, Enter, Tab and Escape. Choose a disk, set a hostname
+and enter a root password. The default **Easy install** skips the network
+questions and uses automatic DHCP when available. It works offline.
+Choose **Custom install** to select a network interface and configure
+IPv4. Static configuration requires an address, subnet mask, router and
+DNS server.
+
+**Confirming installation overwrites the selected disk.** The installer
+copies and verifies the image, assigns new disk and filesystem IDs, and
+configures the installed system. The root and swap sizes come from the
+build. Extra space stays unallocated. Remove the installation medium
+before booting the target. The installed system uses your root password,
+skips the evaluation administrator account and leaves SSH disabled.
+
 ### Run with QEMU
 
-To build and automatically launch OpenProninx in QEMU:
+To build and launch the installer in QEMU:
 
 ```sh
 bmake qemu
 ```
+
+The first run creates a 1 GiB virtual disk at `obj/qemu-disk.img`.
+Later runs reuse it. **Start installation** lets you select the installation
+mode and confirm erasing that disk. After installation, close QEMU and run
+`bmake qemu-disk` to boot the installed system without the installation
+medium. Use `bmake qemu-live` to run the evaluation image directly.
 
 ### Requirements
 
 * `bmake`
 * `clang`, `lld` and the LLVM binutils
 * `makefs` from FreeBSD or NetBSD (it builds on Linux)
-* QEMU (for `bmake qemu`)
+* QEMU and `qemu-img` (for `bmake qemu`)
 
 ### Accounts
 
-The image has `root` with the password `root`. The first boot adds `admin`
+The evaluation image `obj/PRONINX.img` has `root` with the password `root`. The first boot adds `admin`
 with the password `admin`, in `wheel`, so `doas` works. Change both with
 `passwd` on any machine that is not a throwaway.
 

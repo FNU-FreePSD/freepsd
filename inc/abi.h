@@ -310,6 +310,7 @@ struct fnu_ptmget {
 // sys/disk.h
 #define FNU_DISKSECTOR _IOR('d', 128, uint32)
 #define FNU_DISKSIZE _IOR('d', 129, int64)
+#define FNU_DISKSTATUS _IOR('d', 130, struct fnu_diskstatus)
 
 // sys/fbio.h
 #define FNU_FBTYPE_PCIMISC 11
@@ -1260,6 +1261,15 @@ struct fnu_diskinfo {
   uint32   link_gen;
   uint32   pad1;
   uint64   sectors;
+};
+
+#define FNU_DISK_BOOT 1
+#define FNU_DISK_BUSY 2
+#define FNU_DISK_PARTITION 4
+#define FNU_DISK_INSTALL 8
+struct fnu_diskstatus {
+  struct fnu_diskinfo info;
+  uint32 flags;
 };
 
 #define FNU_MNT_RDONLY 0x0001
