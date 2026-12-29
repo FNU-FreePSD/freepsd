@@ -152,4 +152,5 @@ The same image boots from a BIOS and from UEFI.
 
 OpenProninx and FNU are distributed under the **BSD 3-Clause License**.
 
-Copyright © 2026 **Foundry Technoliges Collective.**
+Copyright © 2026 OpenProninx Contributions
+
