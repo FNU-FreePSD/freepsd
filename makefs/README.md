@@ -3,7 +3,7 @@
 
 ## [About](src/usr.sbin/makefs/makefs.8.txt)
 
-FreeBSD makefs(8) + HAMMER2 support + exFAT support
+FreeBSD makefs(8) + HAMMER2 support
 
 ## Supported platforms
 
@@ -17,7 +17,6 @@ Linux, Cygwin, FreeBSD, NetBSD, OpenBSD, DragonFly BSD
 |FAT         |msdos            |[FreeBSD makefs(8)](https://www.freebsd.org/cgi/man.cgi?query=makefs&sektion=8)|
 |ISO9660     |cd9660           |[FreeBSD makefs(8)](https://www.freebsd.org/cgi/man.cgi?query=makefs&sektion=8)|
 |HAMMER2     |hammer2          |[DragonFly BSD makefs(8)](https://man.dragonflybsd.org/?command=makefs)|
-|exFAT       |exfat            |[https://github.com/relan/exfat](https://github.com/relan/exfat)|
 
 ## Linux / Cygwin specific requirements
 
@@ -37,11 +36,6 @@ Linux, Cygwin, FreeBSD, NetBSD, OpenBSD, DragonFly BSD
         $ cd makefs
         $ make USE_HAMMER2=0
 
-+ Specify *USE_EXFAT=0* to disable exFAT support.
-
-        $ cd makefs
-        $ make USE_EXFAT=0
-
 ## Notes
 
 + *"-t zfs"* option in FreeBSD makefs(8) is unsupported.
@@ -51,8 +45,6 @@ Linux, Cygwin, FreeBSD, NetBSD, OpenBSD, DragonFly BSD
         $ ./src/mtree -c -p /path/to/src -R nlink | ./src/mtree -C > spec.mtree
 
 ## License
-
-+ [src/gpl](src/gpl) and [src/usr.sbin/makefs/exfat_gpl.c](src/usr.sbin/makefs/exfat_gpl.c) are under [GPL v2](src/gpl/github.com/relan/exfat/COPYING).
 
 + [HAMMER2](src/usr.sbin/makefs/hammer2) and other files derived from DragonFly BSD are under [BSDL](src/usr.sbin/makefs/hammer2/COPYRIGHT).
 

@@ -1,0 +1,22 @@
+#!/usr/bin/sh
+# Start a single local session. The last client disconnect ends the server.
+export DISPLAY=:0
+if [ "$#" -eq 0 ]; then
+    set -- /usr/bin/fnuterm
+fi
+if [ -S /tmp/.X11-unix/X0 ]; then
+    echo "Display $DISPLAY is already in use" >&2
+    exit 1
+fi
+/usr/bin/Xorg "$DISPLAY" -retro -terminate &
+server=$!
+trap 'kill "$server" 2>/dev/null || true' EXIT
+trap 'exit 1' HUP INT TERM
+while [ ! -S /tmp/.X11-unix/X0 ]; do
+    kill -0 "$server" 2>/dev/null || exit 1
+    sleep 1
+done
+/usr/bin/tinywm &
+wm=$!
+trap 'kill "$wm" "$server" 2>/dev/null || true' EXIT
+"$@"

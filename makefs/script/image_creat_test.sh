@@ -73,13 +73,6 @@ file "${IMG_FILE}" || exit 1
 rm "${IMG_FILE}" || exit 1
 echo
 
-# exFAT
-echo "### exFAT"
-${MAKEFS} -Z -t exfat -s 4g "${IMG_FILE}" "${SRC_DIR}" || exit 1
-file "${IMG_FILE}" || exit 1
-rm "${IMG_FILE}" || exit 1
-echo
-
 # HAMMER2
 echo "### HAMMER2"
 ${MAKEFS} -Z -t hammer2 "${IMG_FILE}" "${SRC_DIR}" || exit 1

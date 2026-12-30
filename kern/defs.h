@@ -217,6 +217,10 @@ void proc_swap_thaw(struct proc *p);
 
 void memdevinit(void);
 void memdevattach(void);
+void console_graphics_release(int pid);
+int console_graphics_key(int code);
+void console_graphics_mouse(int dx, int dy, int wheel, uint buttons);
+int framebuffer_rows_write(uint width, uint first, uint count, const void *data);
 void console_flush(void);
 int cngets(char *buf, int size);
 void console_redraw(void);

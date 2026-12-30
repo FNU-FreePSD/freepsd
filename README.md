@@ -6,7 +6,7 @@ mkimg: not UFS2, and even if forced through, the bootloader rejects the image.
 Build makefs from source (we used a FreeBSD/DragonFly-derived port: https://github.com/kusumi/makefs) and put it before `/usr/sbin` in `PATH`. Verify the result:
  od -A d -t x1 -j $((65536+1372)) -N 4 obj/fs.img   # expected: 19 01 54 19
 ```
-**OpenProninx** is a free and independent operating system distributed under the **BSD 3-Clause License**. 
+**OpenProninx** is a free and independent operating system distributed under the **BSD 3-Clause License**.
 
 OpenProninx originated from **PRONINX**, an earlier operating system created by the same developer as part of Pronin Software Distribution. PRONINX was originally based on the **xv6** kernel, specifically its **x86_64 port**.
 
@@ -91,7 +91,8 @@ bmake
 
 ### Install on a disk
 
-Run `bmake installer` to build `obj/INSTALL.img`. Boot this image from
+The default `bmake` builds both `obj/PRONINX.img` for direct boot and
+`obj/INSTALL.img` for installation. Boot `obj/INSTALL.img` from
 USB or as the first QEMU disk. It starts the installer from a RAM disk
 and needs a separate target disk at least as large as the image.
 
@@ -148,9 +149,38 @@ The same image boots from a BIOS and from UEFI.
 
 ---
 
+## Local X.Org session (experimental)
+
+X.Org ships with the installer, the installed system and the live image.
+Use `bmake qemu` to install or `bmake qemu-live` to try the live system.
+In addition to the base build tools, install Python 3,
+curl, tar, xz, patch, bdftopcf, xkbcomp, XKB data and X11 protocol, Xtrans,
+Xlib headers (Debian packages `xfonts-utils x11-xkb-utils xkb-data
+x11proto-dev xtrans-dev libx11-dev`).
+The first build downloads the archives listed in `ports/xorg/sources` and
+checks their SHA-256 hashes. The cache is in `$XDG_CACHE_HOME/openproninx/xorg` (default `~/.cache/openproninx/xorg`).
+
+Log in on the graphical console as `root` (use your installation password
+or `root` on the live image) and run
+`startx`. This launches TinyWM and `fnuterm`, an X11 terminal using the
+console's BSD teken emulator and a pseudoterminal running `/usr/bin/sh`.
+Click **+** or press Alt+Enter to open another terminal. Click a window to
+focus it, drag its title bar to move it, or hold Alt and drag with the right
+mouse button to resize it. Alt+F1 raises the window under the pointer.
+Click **x** or type `exit` to close a terminal. Closing the first terminal
+ends the session.
+
+Use `startx /path/to/client` to run a different foreground X11 client.
+Use `startx xcheck` for the color test.
+
+The port builds X.Org Server 21.1.16 with an adapted hw/vfb backend that
+displays directly on one 32-bit console. It uses software rendering, a US
+keyboard map and local Unix sockets. There is no desktop environment,
+GLX or accelerated GPU driver. Use this root session only in an isolated
+test environment with trusted clients.
+
 ## License
 
 OpenProninx and FNU are distributed under the **BSD 3-Clause License**.
 
 Copyright © 2026 OpenProninx Contributions
-

@@ -1119,6 +1119,7 @@ void exit(void) {
   mtx_leave(&proctree_lock);
   callout_stop(&pr->ps_realit);
 
+  console_graphics_release(pr->pid);
   fd_closeall(pr, 0);
   fd_reset(pr);
 

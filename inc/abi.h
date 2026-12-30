@@ -327,6 +327,21 @@ struct fnu_fbtype {
 };
 #define FNU_FBTYPE _IOR('F', 0, struct fnu_fbtype)
 
+// Exclusive local console graphics. Rows contain native XRGB8888 pixels.
+#define FNU_FB_MAX_BYTES (256 * 1024)
+struct fnu_fbrows {
+    uint64 pixels;
+    uint32 width, first, count;
+};
+struct fnu_fbevent {
+    int key, dx, dy, wheel;
+    uint32 buttons;
+};
+#define FNU_FBCLAIM _IO('F', 107)
+#define FNU_FBROWS _IOW('F', 108, struct fnu_fbrows)
+#define FNU_FBEVENT _IOR('F', 109, struct fnu_fbevent)
+#define FNU_FBRELEASE _IO('F', 110)
+
 struct fnu_video_info {
     int vi_mode;
     int vi_flags;

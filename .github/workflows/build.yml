@@ -15,15 +15,19 @@ jobs:
       - name: Install the build toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y bmake clang lld llvm qemu-system-x86 ovmf libssl-dev uuid-dev
+          sudo apt-get install -y bmake clang lld llvm qemu-system-x86 ovmf libssl-dev uuid-dev \
+            xfonts-utils x11-xkb-utils xkb-data x11proto-dev xtrans-dev libx11-dev
       - name: Build bundled FreeBSD makefs
         # makefs/ is vendored in-tree (superblock at 65536 — mkufs requires it)
         run: |
-          make -C makefs USE_HAMMER2=0 USE_EXFAT=0 -j"$(nproc)"
+          make -C makefs USE_HAMMER2=0 -j"$(nproc)"
           test -x makefs/src/usr.sbin/makefs/makefs
           sudo install -m 0755 makefs/src/usr.sbin/makefs/makefs /usr/local/bin/makefs
       - name: Build and boot-smoke images without mutating sources
-        run: bmake ci
+        run: |
+          bmake
+          test -s obj/INSTALL.img
+          bmake ci
       - name: Publish evaluation images
         uses: actions/upload-artifact@v4
         with:

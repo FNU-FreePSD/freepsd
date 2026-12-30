@@ -51,18 +51,6 @@ ifeq ($(USE_HAMMER2), 1)
 		sys/vfs/hammer2/xxhash
 endif
 
-# exFAT enabled by default
-export USE_EXFAT	?= 1
-ifeq ($(USE_EXFAT), 1)
-	SUBDIRS+=	\
-		gpl/github.com/relan/exfat/libexfat \
-		gpl/github.com/relan/exfat/dump \
-		gpl/github.com/relan/exfat/fsck \
-		gpl/github.com/relan/exfat/label \
-		gpl/github.com/relan/exfat/mkfs \
-		gpl/github.com/relan/exfat/attrib
-endif
-
 .PHONY: all clean $(SUBDIRS) $(BINDIRS)
 
 all: $(SUBDIRS)
@@ -72,27 +60,16 @@ all: $(SUBDIRS)
 	if [ ! -e ./mtree ]; then \
 		ln -s usr.sbin/mtree/mtree ./mtree; \
 	fi
-	if [ ! -e ./exfat ]; then \
-		ln -s gpl/github.com/relan/exfat ./exfat; \
-	fi
 $(SUBDIRS):
 	$(MAKE) -C $@
-usr.sbin/makefs: $(SUBDIRS)
-usr.sbin/mtree: $(SUBDIRS)
-gpl/github.com/relan/exfat/dump: gpl/github.com/relan/exfat/libexfat
-gpl/github.com/relan/exfat/fsck: gpl/github.com/relan/exfat/libexfat
-gpl/github.com/relan/exfat/label: gpl/github.com/relan/exfat/libexfat
-gpl/github.com/relan/exfat/mkfs: gpl/github.com/relan/exfat/libexfat
-gpl/github.com/relan/exfat/attrib: gpl/github.com/relan/exfat/libexfat
+LIBDIRS:=$(filter-out usr.sbin/makefs usr.sbin/mtree,$(SUBDIRS))
+usr.sbin/makefs usr.sbin/mtree: $(LIBDIRS)
 clean:
 	if [ -e ./makefs ]; then \
 		rm ./makefs; \
 	fi
 	if [ -e ./mtree ]; then \
 		rm ./mtree; \
-	fi
-	if [ -e ./exfat ]; then \
-		rm ./exfat; \
 	fi
 	for dir in $(SUBDIRS); do \
 		$(MAKE) -C $$dir $@; \

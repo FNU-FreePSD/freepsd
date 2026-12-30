@@ -66,11 +66,11 @@ poll_over_ready(struct pollfd *fds, nfds_t nfds, const struct fnu_timespec *ts,
 	for (i = 0; i < nfds; i++) {
 		fds[i].revents = 0;
 		if (list[i].got & FNU_READY_IN)
-			fds[i].revents |= POLLIN | POLLRDNORM;
+			fds[i].revents |= fds[i].events & (POLLIN | POLLRDNORM);
 		if (list[i].got & FNU_READY_OUT)
-			fds[i].revents |= POLLOUT | POLLWRNORM;
+			fds[i].revents |= fds[i].events & (POLLOUT | POLLWRNORM);
 		if (list[i].got & FNU_READY_PRI)
-			fds[i].revents |= POLLPRI;
+			fds[i].revents |= fds[i].events & (POLLPRI | POLLRDBAND);
 		if (list[i].got & FNU_READY_HUP)
 			fds[i].revents |= POLLHUP;
 		if (list[i].got & FNU_READY_ERR)

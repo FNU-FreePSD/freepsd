@@ -393,7 +393,7 @@ IMAGES=${PRONINX_IMG} ${FS_IMG}
 .SUFFIXES:
 .PHONY: installer default all clean format font ci smoke qemu qemu-disk qemu-live qemu-uefi qemu-debug lldb
 .MAIN: default
-default: ${IMAGES}
+default: ${IMAGES} installer
 all: default
 
 ${MBR_ELF}: ${MBR_OBJS}
@@ -659,6 +659,7 @@ FIRSTBOOT_USER?=admin
 FIRSTBOOT_GECOS?=Administrator
 FIRSTBOOT_HASH?=$$2b$$10$$CxFGI6QcwErxc9x7VLuCmeE9E.VOwPo3eylNejAfnHgoMWAoZ24Au
 SKEL_FILES!=cd ${.CURDIR} && find etc/skel -type f -print
+.include "ports/xorg/Makefile.inc"
 ROOT_TREE=${OBJDIR}/root
 PRODUCT_NAME!=sed -n 's/^\#define FNU_PRODUCT_NAME "\(.*\)"$$/\1/p' inc/product.h
 PRODUCT_VERSION!=sed -n 's/^\#define FNU_PRODUCT_VERSION "\(.*\)"$$/\1/p' inc/product.h
@@ -667,7 +668,7 @@ ROOT_UUID=${OBJDIR}/root.uuid
 KEYMAPS!=cd ${.CURDIR} && find share/vt/keymaps -type f -print
 SMIT_MENUS!=cd ${.CURDIR} && find share/fnu/smit -type f -print
 RC_FILES!=cd ${.CURDIR} && find etc/rc.d -type f -print
-${OBJDIR}/root.stamp: inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKEFILE_DEP} etc/filesystems etc/master.passwd etc/passwd etc/group etc/doas.conf etc/motd etc/profile etc/shrc etc/myname etc/hosts etc/shells etc/rc.conf etc/init.conf etc/users.conf etc/sysctl.conf etc/syslog.conf etc/fnupkg.conf ${RC_FILES} ${SKEL_FILES} ${KEYMAPS} ${SMIT_MENUS} share/misc/units.lib ${BASE_LIST} ${REPO_ONLY_LIST} ${DEMO_PKGS}
+${OBJDIR}/root.stamp: ${XORG_STAMP} inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKEFILE_DEP} etc/filesystems etc/master.passwd etc/passwd etc/group etc/doas.conf etc/motd etc/profile etc/shrc etc/myname etc/hosts etc/shells etc/rc.conf etc/init.conf etc/users.conf etc/sysctl.conf etc/syslog.conf etc/fnupkg.conf ${RC_FILES} ${SKEL_FILES} ${KEYMAPS} ${SMIT_MENUS} share/misc/units.lib ${BASE_LIST} ${REPO_ONLY_LIST} ${DEMO_PKGS}
 	rm -rf ${ROOT_TREE}
 	mkdir -p ${ROOT_TREE}/usr/bin ${ROOT_TREE}/etc ${ROOT_TREE}/dev ${ROOT_TREE}/mnt ${ROOT_TREE}/data ${ROOT_TREE}/tmp
 	mkdir -p ${ROOT_TREE}/var/run ${ROOT_TREE}/var/log/svc ${ROOT_TREE}/var/tmp ${ROOT_TREE}/var/empty ${ROOT_TREE}/var/db
@@ -733,6 +734,7 @@ ${OBJDIR}/root.stamp: inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${
 	install -m 0444 ${.CURDIR}/share/misc/units.lib ${ROOT_TREE}/usr/share/misc/units.lib
 	mkdir -p ${ROOT_TREE}/usr/share/fnu/smit
 	install -m 0644 ${.CURDIR}/share/fnu/smit/*.menu ${ROOT_TREE}/usr/share/fnu/smit/
+	cp -Rp ${XORG_DIR}/install/. ${ROOT_TREE}/
 	touch ${OBJDIR}/root.stamp
 # ramdisk and root partition
 # ROOT_MB is the writable fnu-root (room for packages under /usr);
@@ -752,10 +754,12 @@ ${PRONINX_IMG}: ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${BOOTX64} ${KERNEL_BOOT} ${
 	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${.CURDIR}/tools/mkimage.sh ${MKIMG} ${.TARGET} ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} ${ROOT_TREE} "$$(cat ${ROOT_UUID})"
 installer: ${OBJDIR}/INSTALL.img
 ${OBJDIR}/INSTALL.img: ${PRONINX_IMG}
-	@set -eu; tree=$$(mktemp -d); trap 'rm -rf "$$tree"' EXIT; \
-	cp -Rp ${ROOT_TREE}/. "$$tree"; mkdir -p "$$tree/boot"; \
+	@set -eu; tree=$$(mktemp -d); trap 'rm -rf "$$tree" "${.TARGET}.tmp"' EXIT; \
+	cp -Rp ${ROOT_TREE}/. "$$tree"; \
+	mkdir -p "$$tree/boot"; \
 	printf '%s\n' boot_install=YES boot_ramdisk=YES autoboot_delay=NO > "$$tree/boot/loader.conf"; \
-	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh tools/mkimage.sh ${MKIMG} ${.TARGET} ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} "$$tree" "$$(cat ${ROOT_UUID})"
+	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh tools/mkimage.sh ${MKIMG} ${.TARGET}.tmp ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} "$$tree" "$$(cat ${ROOT_UUID})"; \
+	mv ${.TARGET}.tmp ${.TARGET}
 ci: ${IMAGES}
 	test -s ${PRONINX_IMG}
 	test -s ${FS_IMG}

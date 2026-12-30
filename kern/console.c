@@ -515,7 +515,107 @@ static const vtcell_t *vt_view(struct vt *v) {
   return mouse.view;
 }
 
+// The active VT owns graphics until its server releases it or exits.
+static struct {
+  int pid;
+  struct vt *vt;
+  struct fnu_fbevent events[256];
+  uint head, tail;
+} graphics;
+
+static int graphics_event(struct fnu_fbevent event) {
+  if (!__atomic_load_n(&graphics.pid, __ATOMIC_ACQUIRE))
+    return 0;
+  mtx_enter(&tty_lock);
+  int claimed = graphics.vt == &vts[active];
+  if (claimed) {
+    uint capacity = sizeof(graphics.events) / sizeof(graphics.events[0]);
+    if (graphics.tail - graphics.head == capacity)
+      graphics.head++;
+    graphics.events[graphics.tail++ % capacity] = event;
+  }
+  mtx_leave(&tty_lock);
+  return claimed;
+}
+
+int console_graphics_key(int code) {
+  return graphics_event((struct fnu_fbevent){.key = code});
+}
+
+void console_graphics_mouse(int dx, int dy, int wheel, uint buttons) {
+  graphics_event((struct fnu_fbevent){.dx = dx, .dy = dy, .wheel = wheel, .buttons = buttons});
+}
+
+void console_graphics_release(int pid) {
+  if (__atomic_load_n(&graphics.pid, __ATOMIC_ACQUIRE) != pid)
+    return;
+  mtx_enter(&tty_lock);
+  if (graphics.vt && graphics.pid == pid) {
+    graphics.vt = 0;
+    __atomic_store_n(&graphics.pid, 0, __ATOMIC_RELEASE);
+    framebuffer_clear();
+    framebuffer_redraw_cells(vt_view(&vts[active]), console_columns * console_rows);
+  }
+  mtx_leave(&tty_lock);
+}
+
+static int graphics_ioctl(struct vt *v, uint64_t cmd, uint64_t arg) {
+  struct process *pr = curproc->p_p;
+  struct fnu_fbrows rows;
+  struct fnu_fbevent event;
+  void *buf = 0;
+  int error = 0;
+  if (pr->uid != 0)
+    return FNU_ERR_NOTPERMITTED;
+  if (cmd == FNU_FBRELEASE) {
+    console_graphics_release(pr->pid);
+    return 0;
+  }
+  if (cmd == FNU_FBROWS) {
+    if (copyin(pr->pgdir, &rows, arg, sizeof(rows)) < 0)
+      return FNU_ERR_FAULT;
+    if (!rows.width || !rows.count || (uint64_t)rows.width * rows.count > FNU_FB_MAX_BYTES / 4)
+      return FNU_ERR_INVALID;
+    uint bytes = rows.width * rows.count * 4;
+    buf = malloc(bytes, M_TEMP, M_WAITOK | M_CANFAIL);
+    if (!buf)
+      return FNU_ERR_NOMEMORY;
+    if (copyin(pr->pgdir, buf, rows.pixels, bytes) < 0) {
+      free(buf, M_TEMP);
+      return FNU_ERR_FAULT;
+    }
+  }
+  mtx_enter(&tty_lock);
+  if (v != &vts[active] || !framebuffer_available())
+    error = FNU_ERR_WRONGDEVICE;
+  else if (cmd == FNU_FBCLAIM) {
+    if (graphics.vt)
+      error = FNU_ERR_BUSY;
+    else {
+      graphics.vt = v;
+      __atomic_store_n(&graphics.pid, pr->pid, __ATOMIC_RELEASE);
+      graphics.head = graphics.tail = 0;
+      framebuffer_pointer(0, 0, 0);
+    }
+  } else if (graphics.pid != pr->pid || graphics.vt != v)
+    error = FNU_ERR_DENIED;
+  else if (cmd == FNU_FBROWS)
+    error = framebuffer_rows_write(rows.width, rows.first, rows.count, buf);
+  else if (graphics.head == graphics.tail)
+    error = FNU_ERR_WOULDBLOCK;
+  else
+    event = graphics.events[graphics.head++ % (sizeof(graphics.events) / sizeof(graphics.events[0]))];
+  mtx_leave(&tty_lock);
+  if (buf)
+    free(buf, M_TEMP);
+  if (cmd == FNU_FBEVENT && !error && copyout(pr->pgdir, arg, &event, sizeof(event)) < 0)
+    return FNU_ERR_FAULT;
+  return error;
+}
+
 static void vt_flush(struct vt *v) {
+  if (graphics.vt == v && !panicked)
+    return;
   if (v != &vts[active] || v->cells == 0)
     return;
   if (framebuffer_available()) {
@@ -985,7 +1085,7 @@ void console_mouse_event(int type, int x, int y, int event, int cnt) {
 
   mtx_enter(&tty_lock);
   v = &vts[active];
-  if (!mouse.shown || v->cells == 0) {
+  if (graphics.vt == v || !mouse.shown || v->cells == 0) {
     mtx_leave(&tty_lock);
     return;
   }
@@ -1228,6 +1328,11 @@ int consoleioctl(struct inode *ip, uint64_t cmd, uint64_t arg) {
                  cmd != FNU_TTYDROPLINES && cmd != FNU_TTYGETLINES))
     return FNU_ERR_BADREQUEST;
   switch (cmd) {
+  case FNU_FBCLAIM:
+  case FNU_FBRELEASE:
+  case FNU_FBROWS:
+  case FNU_FBEVENT:
+    return graphics_ioctl(v, cmd, arg);
   case FNU_FBTYPE: {
     struct fnu_fbtype ft;
     uint w, h, bpp;

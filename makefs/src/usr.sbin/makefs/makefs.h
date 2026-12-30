@@ -209,9 +209,6 @@ DECLARE_FUN(msdos);
 #ifdef MAKEFS_HAMMER2
 DECLARE_FUN(hammer2);
 #endif
-#ifdef MAKEFS_EXFAT
-DECLARE_FUN(exfat);
-#endif
 #ifdef HAVE_ZFS
 DECLARE_FUN(zfs);
 #endif

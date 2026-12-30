@@ -136,11 +136,10 @@ DESCRIPTION
                  hammer2
                          HAMMER2 file system.
 
-                 exfat   exFAT file system.
 
      -x    Exclude file system nodes not explicitly listed in the specfile.
 
-     -Z    Create a sparse file for ffs, hammer2 and exfat.  This is useful
+     -Z    Create a sparse file for ffs and hammer2.  This is useful
            for virtual machine images.
 
      Where sizes are specified, a decimal number of bytes is expected.  Two or
@@ -327,31 +326,6 @@ DESCRIPTION
                                  only supports directory and regular file.
                                  Other file types are ignored.
 
-   exfat-specific options
-     exfat images have exFAT-specific optional parameters that may be
-     provided.  The arguments consist of a keyword, an equal sign (`='), and a
-     value.  The following keywords are supported:
-
-           create_size           Image size to create, e.g. 1g for 1GiB image
-                                 file.
-           n                     Volume name (label), up to 15 characters.  By
-                                 default no label is set.
-           i                     A 32-bit hexadecimal number.  By default a
-                                 value based on current time is set.
-           p                     First sector of the partition starting from
-                                 the beginning of the whole disk.  exFAT super
-                                 block has a field for this value but in fact
-                                 it's optional and does not affect anything.
-                                 Default is 0.
-           s                     Number of physical sectors per cluster
-                                 (cluster is an allocation unit in exFAT).
-                                 Must be a power of 2, i.e. 1, 2, 4, 8, etc.
-                                 Cluster size can not exceed 32 MB.  Default
-                                 cluster sizes are: 4 KB if volume size is
-                                 less than 256 MB, 32 KB if volume size is
-                                 from 256 MB to 32 GB, 128 KB if volume size
-                                 is 32 GB or larger.
-
 SEE ALSO
      mtree(5), rc.conf(5), mtree(8), newfs(8)
 
@@ -368,6 +342,6 @@ AUTHORS
      Alan Perez-Rathke,
      Ram Vedam (cd9660 support),
      Christos Zoulas (msdos support),
-     Tomohiro Kusumi (Linux port, exfat support, hammer2 support).
+     Tomohiro Kusumi (Linux port, hammer2 support).
 
 FreeBSD 14.2-RELEASE            January 5, 2026           FreeBSD 14.2-RELEASE

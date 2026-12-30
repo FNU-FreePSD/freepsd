@@ -1,0 +1,277 @@
+--- a/libxcb-1.17.0/src/xcb_util.c
++++ b/libxcb-1.17.0/src/xcb_util.c
+@@ -46,9 +46,7 @@
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <netinet/in.h>
+-#include <netinet/tcp.h>
+ #include <fcntl.h>
+-#include <netdb.h>
+ #endif /* _WIN32 */
+ 
+ #include "xcb.h"
+@@ -236,7 +234,6 @@
+     return _xcb_parse_display(name, host, NULL, displayp, screenp);
+ }
+ 
+-static int _xcb_open_tcp(const char *host, char *protocol, const unsigned short port);
+ #ifndef _WIN32
+ static int _xcb_open_unix(char *protocol, const char *file);
+ #endif /* !WIN32 */
+@@ -274,9 +271,7 @@
+         if ((!protocol || (strcmp("unix",protocol) != 0)) &&
+             (*host != '\0') && (strcmp("unix",host) != 0))
+         {
+-            /* display specifies TCP */
+-            unsigned short port = X_TCP_PORT + display;
+-            return _xcb_open_tcp(host, protocol, port);
++            return -1;
+         }
+ 
+ #ifndef _WIN32
+@@ -324,11 +319,6 @@
+     fd = _xcb_open_unix(protocol, file);
+     free(file);
+ 
+-    if (fd < 0 && !protocol && *host == '\0') {
+-            unsigned short port = X_TCP_PORT + display;
+-            fd = _xcb_open_tcp(host, protocol, port);
+-    }
+-
+     return fd;
+ #endif /* !_WIN32 */
+     return -1; /* if control reaches here then something has gone wrong */
+@@ -353,123 +343,17 @@
+ }
+ 
+ 
+-static int _xcb_do_connect(int fd, const struct sockaddr* addr, int addrlen) {
+-    int on = 1;
+-
+-    if(fd < 0)
+-        return -1;
+-
+-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+-    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+-
+-    return connect(fd, addr, addrlen);
+-}
+-
+-static int _xcb_open_tcp(const char *host, char *protocol, const unsigned short port)
+-{
+-    int fd = -1;
+-#if HAVE_GETADDRINFO
+-    struct addrinfo hints;
+-    char service[6]; /* "65535" with the trailing '\0' */
+-    struct addrinfo *results, *addr;
+-    char *bracket;
+-#endif
+-
+-    if (protocol && strcmp("tcp",protocol) && strcmp("inet",protocol)
+-#ifdef AF_INET6
+-                 && strcmp("inet6",protocol)
+-#endif
+-        )
+-        return -1;
+-
+-    if (*host == '\0')
+-        host = "localhost";
+-
+-#if HAVE_GETADDRINFO
+-    memset(&hints, 0, sizeof(hints));
+-#ifdef AI_NUMERICSERV
+-    hints.ai_flags |= AI_NUMERICSERV;
+-#endif
+-    hints.ai_family = AF_UNSPEC;
+-    hints.ai_socktype = SOCK_STREAM;
+-
+-#ifdef AF_INET6
+-    /* Allow IPv6 addresses enclosed in brackets. */
+-    if(host[0] == '[' && (bracket = strrchr(host, ']')) && bracket[1] == '\0')
+-    {
+-        *bracket = '\0';
+-        ++host;
+-        hints.ai_flags |= AI_NUMERICHOST;
+-        hints.ai_family = AF_INET6;
+-    }
+-#endif
+-
+-    snprintf(service, sizeof(service), "%hu", port);
+-    if(getaddrinfo(host, service, &hints, &results))
+-        /* FIXME: use gai_strerror, and fill in error connection */
+-        return -1;
+-
+-    for(addr = results; addr; addr = addr->ai_next)
+-    {
+-        fd = _xcb_socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
+-        if (_xcb_do_connect(fd, addr->ai_addr, addr->ai_addrlen) >= 0)
+-            break;
+-#ifdef _WIN32
+-        closesocket(fd);
+-#else
+-        close(fd);
+-#endif
+-        fd = -1;
+-    }
+-    freeaddrinfo(results);
+-    return fd;
+-#else
+-    {
+-        struct hostent* _h;
+-        struct sockaddr_in _s;
+-        struct in_addr ** _c;
+-
+-        if((_h = gethostbyname(host)) == NULL)
+-            return -1;
+-
+-        _c = (struct in_addr**)_h->h_addr_list;
+-        fd = -1;
+-
+-        while(*_c) {
+-            _s.sin_family = AF_INET;
+-            _s.sin_port = htons(port);
+-            _s.sin_addr = *(*_c);
+-
+-            fd = _xcb_socket(_s.sin_family, SOCK_STREAM, 0);
+-            if(_xcb_do_connect(fd, (struct sockaddr*)&_s, sizeof(_s)) >= 0)
+-                break;
+-
+-#ifdef _WIN32
+-            closesocket(fd);
+-#else
+-            close(fd);
+-#endif
+-            fd = -1;
+-            ++_c;
+-        }
+-
+-        return fd;
+-    }
+-#endif
+-}
+-
+ #ifndef _WIN32
+ static int _xcb_open_unix(char *protocol, const char *file)
+ {
+     int fd;
+-    struct sockaddr_un addr;
+-    socklen_t len = sizeof(int);
+-    int val;
++    struct sockaddr_un addr = {0};
+ 
+     if (protocol && strcmp("unix",protocol))
+         return -1;
+ 
+-    strcpy(addr.sun_path, file);
++    if (strlcpy(addr.sun_path, file, sizeof(addr.sun_path)) >= sizeof(addr.sun_path))
++        return -1;
+     addr.sun_family = AF_UNIX;
+ #ifdef HAVE_SOCKADDR_SUN_LEN
+     addr.sun_len = SUN_LEN(&addr);
+@@ -477,11 +361,6 @@
+     fd = _xcb_socket(AF_UNIX, SOCK_STREAM, 0);
+     if(fd == -1)
+         return -1;
+-    if(getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &val, &len) == 0 && val < 64 * 1024)
+-    {
+-        val = 64 * 1024;
+-        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &val, sizeof(int));
+-    }
+     if(connect(fd, (struct sockaddr *) &addr, sizeof(addr)) == -1) {
+         close(fd);
+         return -1;
+--- a/libxcb-1.17.0/src/xcb_auth.c
++++ b/libxcb-1.17.0/src/xcb_auth.c
+@@ -120,34 +120,7 @@
+     int dispbuflen;
+ 
+     family = FamilyLocal; /* 256 */
+-    switch(sockname->sa_family)
+-    {
+-#ifdef AF_INET6
+-    case AF_INET6:
+-        addr = (char *) SIN6_ADDR(sockname);
+-        addrlen = sizeof(*SIN6_ADDR(sockname));
+-        if(!IN6_IS_ADDR_V4MAPPED(SIN6_ADDR(sockname)))
+-        {
+-            if(!IN6_IS_ADDR_LOOPBACK(SIN6_ADDR(sockname)))
+-                family = XCB_FAMILY_INTERNET_6;
+-            break;
+-        }
+-        addr += 12;
+-        /* if v4-mapped, fall through. */
+-        XCB_ALLOW_FALLTHRU
+-#endif
+-    case AF_INET:
+-        if(!addr)
+-            addr = (char *) &((struct sockaddr_in *)sockname)->sin_addr;
+-        addrlen = sizeof(((struct sockaddr_in *)sockname)->sin_addr);
+-        if(*(in_addr_t *) addr != htonl(INADDR_LOOPBACK))
+-            family = XCB_FAMILY_INTERNET;
+-        break;
+-    case AF_UNIX:
+-        break;
+-    default:
+-        return 0;   /* cannot authenticate this family */
+-    }
++    if (sockname->sa_family != AF_UNIX) return NULL;
+ 
+     dispbuflen = snprintf(dispbuf, sizeof(dispbuf), "%d", display);
+     if(dispbuflen < 0)
+--- a/libX11-1.8.12/src/xcb_io.c
++++ b/libX11-1.8.12/src/xcb_io.c
+@@ -32,12 +32,6 @@
+ 
+ #define throw_thread_fail_assert(_message, _var) do { \
+ 	fprintf(stderr, "[xcb] " _message "\n"); \
+-        if (_Xglobal_lock) { \
+-            fprintf(stderr, "[xcb] You called XInitThreads, this is not your fault\n"); \
+-        } else { \
+-            fprintf(stderr, "[xcb] Most likely this is a multi-threaded client " \
+-                            "and XInitThreads has not been called\n"); \
+-        } \
+ 	xcb_fail_assert(_message, _var); \
+ } while (0)
+ 
+--- a/libX11-1.8.12/src/XlibInt.c
++++ b/libX11-1.8.12/src/XlibInt.c
+@@ -62,13 +62,13 @@
+ #include <unistd.h>
+ #endif
+ 
+-#ifdef XTHREADS
+-#include "locking.h"
+-
+ #ifdef HAVE_SYS_IOCTL_H
+ #include <sys/ioctl.h>
+ #endif
+ 
++#ifdef XTHREADS
++#include "locking.h"
++
+ /* these pointers get initialized by XInitThreads */
+ LockInfoPtr _Xglobal_lock = NULL;
+ void (*_XCreateMutex_fn)(LockInfoPtr) = NULL;
+--- a/libX11-1.8.12/src/xlibi18n/lcPublic.c
++++ b/libX11-1.8.12/src/xlibi18n/lcPublic.c
+@@ -150,20 +150,6 @@
+     if (methods->map_modifiers == NULL)
+ 	methods->map_modifiers = core->map_modifiers;
+ 
+-    if (methods->open_om == NULL)
+-#ifdef USE_DYNAMIC_LC
+-	_XInitDefaultOM(lcd);
+-#else
+-	_XInitOM(lcd);
+-#endif
+-
+-    if (methods->open_im == NULL)
+-#ifdef USE_DYNAMIC_LC
+-	_XInitDefaultIM(lcd);
+-#else
+-	_XInitIM(lcd);
+-#endif
+-
+     if (methods->init_parse_info == NULL)
+ 	methods->init_parse_info = core->init_parse_info;
+ 

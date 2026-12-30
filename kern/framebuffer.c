@@ -522,6 +522,17 @@ void framebuffer_draw_cell(int cell_index, vtcell_t cell) {
   fb_present();
 }
 
+int framebuffer_rows_write(uint w, uint first, uint count, const void *data) {
+  if (!canvas || bytes_per_pixel != 4 || width != w || first >= height || count > height - first)
+    return FNU_ERR_INVALID;
+  for (uint row = 0; row < count; row++)
+    memmove(canvas + (uint64_t)(first + row) * pitch,
+            (const uchar *)data + (uint64_t)row * w * 4, w * 4);
+  mark_dirty(first, first + count, 0, w * 4);
+  fb_present();
+  return 0;
+}
+
 void framebuffer_redraw_cells(const vtcell_t *cells, int count) {
   uint total_rows, r;
 

@@ -184,6 +184,8 @@ static int sofile(struct proc *p, struct socket *so, int flags, int *fdp) {
 }
 
 static int protocol_ok(int domain, int type, int protocol) {
+  if (domain == FNU_NET_LOCAL)
+    return protocol == 0 && (type == FNU_SOCKET_STREAM || type == FNU_SOCKET_DATAGRAM);
   if (type == FNU_SOCKET_RAW)
     return (domain == FNU_NET_INET && protocol == FNU_PROTO_ICMP) ||
            (domain == FNU_NET_INET6 && protocol == FNU_PROTO_ICMPV6);

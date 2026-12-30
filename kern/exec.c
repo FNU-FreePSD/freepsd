@@ -458,6 +458,7 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   sigexec(curproc);
   knote_proc(curproc->p_p, FNU_NOTE_EXEC, 0);
   sigcode_attach(curproc, SIGCODE_VA);
+  console_graphics_release(curproc->p_p->pid);
   fd_closeall(curproc->p_p, 1);
   vm_release(curproc);
   oldpgdir = curproc->p_p->pgdir;

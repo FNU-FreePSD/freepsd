@@ -1,0 +1,189 @@
+--- a/hw/vfb/InitInput.c
++++ b/hw/vfb/InitInput.c
+@@ -81,7 +81,7 @@
+ static int
+ vfbMouseProc(DeviceIntPtr pDevice, int onoff)
+ {
+-#define NBUTTONS 3
++#define NBUTTONS 5
+ #define NAXES 2
+ 
+     BYTE map[NBUTTONS + 1];
+@@ -94,6 +94,8 @@
+         map[1] = 1;
+         map[2] = 2;
+         map[3] = 3;
++        map[4] = 4;
++        map[5] = 5;
+ 
+         btn_labels[0] = XIGetKnownProperty(BTN_LABEL_PROP_BTN_LEFT);
+         btn_labels[1] = XIGetKnownProperty(BTN_LABEL_PROP_BTN_MIDDLE);
+@@ -133,14 +135,18 @@
+     p = AddInputDevice(serverClient, vfbMouseProc, TRUE);
+     k = AddInputDevice(serverClient, vfbKeybdProc, TRUE);
+     xiclass = MakeAtom(XI_MOUSE, sizeof(XI_MOUSE) - 1, TRUE);
+-    AssignTypeAndName(p, xiclass, "Xvfb mouse");
++    AssignTypeAndName(p, xiclass, "OpenProninx mouse");
+     xiclass = MakeAtom(XI_KEYBOARD, sizeof(XI_KEYBOARD) - 1, TRUE);
+-    AssignTypeAndName(k, xiclass, "Xvfb keyboard");
++    AssignTypeAndName(k, xiclass, "OpenProninx keyboard");
+     (void) mieqInit();
++    extern void fnu_start(DeviceIntPtr, DeviceIntPtr);
++    fnu_start(p, k);
+ }
+ 
+ void
+ CloseInput(void)
+ {
++    extern void fnu_stop(void);
++    fnu_stop();
+     mieqFini();
+ }
+--- a/hw/vfb/InitOutput.c
++++ b/hw/vfb/InitOutput.c
+@@ -958,6 +958,12 @@
+     int i;
+     int NumFormats = 0;
+ 
++    extern void fnu_display(int *, int *);
++    if (vfbNumScreens && vfbScreens != &defaultScreenInfo)
++        FatalError("OpenProninx uses the active console geometry\n");
++    fnu_display(&defaultScreenInfo.width, &defaultScreenInfo.height);
++    defaultScreenInfo.depth = 24;
++    vfbPixmapDepths[24] = TRUE;
+     /* initialize pixmap formats */
+ 
+     /* must have a pixmap depth to match every screen depth */
+--- a/os/access.c
++++ b/os/access.c
+@@ -128,9 +128,7 @@
+ #endif
+ #ifdef __GNU__
+ #undef SIOCGIFCONF
+-#include <netdb.h>
+ #else                           /*!__GNU__ */
+-#include <net/if.h>
+ #endif /*__GNU__ */
+ 
+ #ifdef SVR4
+@@ -138,7 +136,6 @@
+ #include <sys/stropts.h>
+ #endif
+ 
+-#include <netdb.h>
+ 
+ #ifdef CSRG_BASED
+ #include <sys/param.h>
+@@ -433,7 +430,7 @@
+ void
+ DefineSelf(int fd)
+ {
+-#if !defined(TCPCONN) && !defined(UNIXCONN)
++#if !defined(TCPCONN)
+     return;
+ #else
+     register int n;
+@@ -1175,7 +1172,7 @@
+     ucred_t *peercred = NULL;
+     const gid_t *gids;
+ #elif defined(SO_PEERCRED)
+-    struct ucred peercred;
++    struct sockpeercred peercred;
+     socklen_t so_len = sizeof(peercred);
+ #elif defined(HAVE_GETPEEREID)
+     uid_t uid;
+@@ -1852,7 +1849,7 @@
+             freeaddrinfo(addresses);
+         }
+     }
+-#else                           /* IPv6 not supported, use gethostbyname instead for IPv4 */
++#elif defined(TCPCONN)
+     if (family == FamilyInternet) {
+         register struct hostent *hp;
+ 
+--- a/os/osinit.c
++++ b/os/osinit.c
+@@ -136,8 +136,8 @@
+ 
+ #ifdef SA_SIGINFO
+     if (sip->si_code == SI_USER) {
+-        ErrorFSigSafe("Received signal %u sent by process %u, uid %u\n", signo,
+-                     sip->si_pid, sip->si_uid);
++        ErrorFSigSafe("Received signal %u sent by process %u\n", signo,
++                     sip->si_pid);
+     }
+     else {
+         switch (signo) {
+@@ -179,9 +179,6 @@
+             SIGSYS,
+             SIGXCPU,
+             SIGXFSZ,
+-#ifdef SIGEMT
+-            SIGEMT,
+-#endif
+             0 /* must be last */
+         };
+         sigemptyset(&act.sa_mask);
+@@ -261,7 +258,7 @@
+                 setvbuf(stderr, buf, _IOLBF, BUFSIZ);
+             }
+ #else
+-            setlinebuf(stderr);
++            setvbuf(stderr, NULL, _IOLBF, BUFSIZ);
+ #endif
+         }
+ #endif /* !XQUARTZ */
+--- a/os/utils.c
++++ b/os/utils.c
+@@ -650,7 +650,7 @@
+ }
+ 
+ static const char *defaultNoListenList[] = {
+-#ifndef LISTEN_TCP
++#if defined(TCPCONN) && !defined(LISTEN_TCP)
+     "tcp",
+ #endif
+ #ifndef LISTEN_UNIX
+--- a/os/xstrans.c
++++ b/os/xstrans.c
+@@ -1,3 +1,5 @@
++#include <netinet/in.h>
++#undef IPV6_V6ONLY
+ #ifdef HAVE_DIX_CONFIG_H
+ #include <dix-config.h>
+ #endif
+--- a/xkb/ddxLoad.c
++++ b/xkb/ddxLoad.c
+@@ -462,23 +462,15 @@
+ XkbCompileKeymapForDevice(DeviceIntPtr dev, XkbRMLVOSet * rmlvo, int need)
+ {
+     XkbDescPtr xkb = NULL;
+-    unsigned int provided;
+-    XkbComponentNamesRec kccgst = { 0 };
+-    char name[PATH_MAX];
+-
+-    if (XkbRMLVOtoKcCGST(dev, rmlvo, &kccgst)) {
+-        provided =
+-            XkbDDXLoadKeymapByNames(dev, &kccgst, XkmAllIndicesMask, need, &xkb,
+-                                    name, PATH_MAX);
+-        if ((need & provided) != need) {
+-            if (xkb) {
+-                XkbFreeKeyboard(xkb, 0, TRUE);
+-                xkb = NULL;
+-            }
+-        }
+-    }
+-
+-    XkbFreeComponentNames(&kccgst, FALSE);
++    FILE *file = fopen(XKB_BASE_DIRECTORY "/default.xkm", "rb");
++    if (!file)
++        return NULL;
++    unsigned missing = XkmReadFile(file, need, XkmAllIndicesMask, &xkb);
++    fclose(file);
++    if ((missing & need) && xkb) {
++        XkbFreeKeyboard(xkb, 0, TRUE);
++        return NULL;
++    }
+     return xkb;
+ }
+ 

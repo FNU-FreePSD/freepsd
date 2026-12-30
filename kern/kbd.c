@@ -805,6 +805,8 @@ uint32 genkbd_scancode(keyboard_t *kbd, struct kbdxlate *x, int scancode) {
     }
   }
 
+  if (console_graphics_key(keycode | (scancode & 0x80)))
+    return FNU_NOKEY;
   if (x->mode == FNU_KB_CODE)
     return (uint32)(keycode | (scancode & 0x80));
 

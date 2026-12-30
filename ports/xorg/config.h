@@ -1,0 +1,16 @@
+#pragma once
+#define HAVE_STDINT_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_FCNTL_H 1
+#define HAVE_STRLCPY 1
+#define HAVE_STRLCAT 1
+#define HAVE_REALLOCARRAY 1
+#define HAVE_REALPATH 1
+#define HAVE_ZLIB 1
+#define XFONT_BUILTINS 1
+#define XFONT_PCFFORMAT 1
+#define XFONT_BITMAP 1
+#define PACKAGE_VERSION "0.44.2"
+#define PIXMAN_NO_TLS 1
+#define X_GZIP_FONT_COMPRESSION 1

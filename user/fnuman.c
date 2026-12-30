@@ -740,10 +740,11 @@ static const struct man_entry man_db[] = {
     0,
     "Administration",
     "Become another user",
-    "su [-l] [login]",
-    "su starts a shell as another user, root by default. -l gives a login\n"
-    "shell with that user's home and environment. It asks for the target's\n"
-    "password. Only wheel members can become root.",
+    "su [-l | -m] [login [argument ...]]",
+    "su starts a shell in the target user's home directory, root by default.\n"
+    "-l starts a login shell. -m keeps the caller's directory and environment.\n"
+    "Non-root callers switching accounts must supply the target's password.\n"
+    "Only wheel members can become root.",
     "doas, login, passwd"
   },
   {

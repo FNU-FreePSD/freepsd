@@ -3,9 +3,6 @@ SRCS:=	makefs.c mtree.c walk.c cd9660.c ffs.c msdos.c
 ifeq ($(USE_HAMMER2), 1)
 	SRCS+=	hammer2.c
 endif
-ifeq ($(USE_EXFAT), 1)
-	SRCS+=	exfat.c
-endif
 
 OBJS:=$(SRCS:.c=.o)
 DEPS:=$(OBJS:.o=.d)
@@ -15,9 +12,6 @@ CFLAGS+=	-D_WANT_ISO_MNT
 CFLAGS+=	-D_WANT_MSDOSFS_INTERNALS
 ifeq ($(USE_HAMMER2), 1)
 	CFLAGS+=	-DMAKEFS_HAMMER2
-endif
-ifeq ($(USE_EXFAT), 1)
-	CFLAGS+=	-DMAKEFS_EXFAT
 endif
 CFLAGS+=	\
 	-I. \
@@ -175,41 +169,11 @@ ifeq ($(UNAME), CYGWIN_NT-10.0)
 endif
 endif
 
-EXFAT_LIBEXFAT_OBJS:=
-EXFAT_MKFS_OBJS:=
-ifeq ($(USE_EXFAT), 1)
-	# -I../../gpl/github.com/relan/exfat/libexfat is for gpl/github.com/relan/exfat/mkfs/mkexfat.h
-	CFLAGS+=	\
-		-I../../gpl/github.com/relan \
-		-I../../gpl/github.com/relan/exfat/libexfat
-	EXFAT_LIBEXFAT_DIR=	../../gpl/github.com/relan/exfat/libexfat
-	EXFAT_LIBEXFAT_OBJS+=	\
-		$(EXFAT_LIBEXFAT_DIR)/cluster.o \
-		$(EXFAT_LIBEXFAT_DIR)/io.o \
-		$(EXFAT_LIBEXFAT_DIR)/log.o \
-		$(EXFAT_LIBEXFAT_DIR)/lookup.o \
-		$(EXFAT_LIBEXFAT_DIR)/mount.o \
-		$(EXFAT_LIBEXFAT_DIR)/node.o \
-		$(EXFAT_LIBEXFAT_DIR)/repair.o \
-		$(EXFAT_LIBEXFAT_DIR)/time.o \
-		$(EXFAT_LIBEXFAT_DIR)/utf.o \
-		$(EXFAT_LIBEXFAT_DIR)/utils.o
-	EXFAT_MKFS_DIR=	../../gpl/github.com/relan/exfat/mkfs
-	EXFAT_MKFS_OBJS+=	\
-		$(EXFAT_MKFS_DIR)/cbm.o \
-		$(EXFAT_MKFS_DIR)/fat.o \
-		$(EXFAT_MKFS_DIR)/mkexfat.o \
-		$(EXFAT_MKFS_DIR)/rootdir.o \
-		$(EXFAT_MKFS_DIR)/uct.o \
-		$(EXFAT_MKFS_DIR)/uctc.o \
-		$(EXFAT_MKFS_DIR)/vbr.o
-endif
-
 .PHONY: all clean
 
 all: $(PROG)
-$(PROG): $(OBJS) $(BASE_OBJS) $(EXFAT_LIBEXFAT_OBJS) $(EXFAT_MKFS_OBJS) $(SBIN_HAMMER2_OBJS) $(NEWFS_HAMMER2_OBJS) $(HAMMER2_OBJS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) $(BASE_OBJS) $(EXFAT_LIBEXFAT_OBJS) $(EXFAT_MKFS_OBJS) $(SBIN_HAMMER2_OBJS) $(NEWFS_HAMMER2_OBJS) $(HAMMER2_OBJS) $(LDLIBS)
+$(PROG): $(OBJS) $(BASE_OBJS) $(SBIN_HAMMER2_OBJS) $(NEWFS_HAMMER2_OBJS) $(HAMMER2_OBJS)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) $(BASE_OBJS) $(SBIN_HAMMER2_OBJS) $(NEWFS_HAMMER2_OBJS) $(HAMMER2_OBJS) $(LDLIBS)
 .c.o:
 	$(CC) $(CFLAGS) -c $<
 clean:
