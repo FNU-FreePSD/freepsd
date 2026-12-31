@@ -1,11 +1,6 @@
 #include "boot.h"
 
-#ifndef VBE_FALLBACK_WIDTH
-#define VBE_FALLBACK_WIDTH 1024
-#endif
-#ifndef VBE_FALLBACK_HEIGHT
-#define VBE_FALLBACK_HEIGHT 768
-#endif
+#include "boot/video_mode.h"
 
 #define VBE_OK 0x004f
 
@@ -190,27 +185,21 @@ void video_setup(struct fnu_bootinfo *bi) {
 
   bi->console = FNU_CONSOLE_VGA_TEXT;
 
-  {
-    uint16 ew, eh;
-#if defined(VBE_WIDTH) && defined(VBE_HEIGHT)
+  uint16 ew, eh;
+  if (VBE_WIDTH != 0) {
     want_w = VBE_WIDTH;
     want_h = VBE_HEIGHT;
     bi->fb.source = FNU_FB_SOURCE_BUILD;
-#else
-    if (edid_native(&ew, &eh)) {
-      want_w = ew;
-      want_h = eh;
-      bi->fb.source = FNU_FB_SOURCE_EDID;
-    } else if (firmware_mode(&ew, &eh)) {
-      want_w = ew;
-      want_h = eh;
-      bi->fb.source = FNU_FB_SOURCE_FIRMWARE;
-    } else {
-      bi->fb.source = FNU_FB_SOURCE_DEFAULT;
-    }
-#endif
-    (void)ew;
-    (void)eh;
+  } else if (edid_native(&ew, &eh)) {
+    want_w = ew;
+    want_h = eh;
+    bi->fb.source = FNU_FB_SOURCE_EDID;
+  } else if (firmware_mode(&ew, &eh)) {
+    want_w = ew;
+    want_h = eh;
+    bi->fb.source = FNU_FB_SOURCE_FIRMWARE;
+  } else {
+    bi->fb.source = FNU_FB_SOURCE_DEFAULT;
   }
 
   memset(&info, 0, sizeof(info));

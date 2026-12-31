@@ -530,7 +530,7 @@ void console_graphics_release(int pid) {
 
 static int graphics_ioctl(struct vt *v, uint64_t cmd, uint64_t arg) {
   struct process *pr = curproc->p_p;
-  struct fnu_fbrows rows;
+  struct fnu_fbrect rect;
   struct fnu_fbevent event;
   void *buf = 0;
   int error = 0;
@@ -540,16 +540,22 @@ static int graphics_ioctl(struct vt *v, uint64_t cmd, uint64_t arg) {
     console_graphics_release(pr->pid);
     return 0;
   }
-  if (cmd == FNU_FBROWS) {
-    if (copyin(pr->pgdir, &rows, arg, sizeof(rows)) < 0)
+  if (cmd == FNU_FBROWS || cmd == FNU_FBRECT) {
+    if (cmd == FNU_FBROWS) {
+      struct fnu_fbrows rows;
+      if (copyin(pr->pgdir, &rows, arg, sizeof(rows)) < 0)
+        return FNU_ERR_FAULT;
+      rect = (struct fnu_fbrect){rows.pixels, 0, rows.first, rows.width, rows.count};
+    } else if (copyin(pr->pgdir, &rect, arg, sizeof(rect)) < 0)
       return FNU_ERR_FAULT;
-    if (!rows.width || !rows.count || (uint64_t)rows.width * rows.count > FNU_FB_MAX_BYTES / 4)
+    if (!rect.width || !rect.height ||
+        (uint64_t)rect.width * rect.height > FNU_FB_MAX_BYTES / 4)
       return FNU_ERR_INVALID;
-    uint bytes = rows.width * rows.count * 4;
+    uint bytes = rect.width * rect.height * 4;
     buf = malloc(bytes, M_TEMP, M_WAITOK | M_CANFAIL);
     if (!buf)
       return FNU_ERR_NOMEMORY;
-    if (copyin(pr->pgdir, buf, rows.pixels, bytes) < 0) {
+    if (copyin(pr->pgdir, buf, rect.pixels, bytes) < 0) {
       free(buf, M_TEMP);
       return FNU_ERR_FAULT;
     }
@@ -568,8 +574,10 @@ static int graphics_ioctl(struct vt *v, uint64_t cmd, uint64_t arg) {
     }
   } else if (graphics.pid != pr->pid || graphics.vt != v)
     error = FNU_ERR_DENIED;
-  else if (cmd == FNU_FBROWS)
-    error = framebuffer_rows_write(rows.width, rows.first, rows.count, buf);
+  else if (cmd == FNU_FBROWS && rect.width != framebuffer_width())
+    error = FNU_ERR_INVALID;
+  else if (cmd == FNU_FBROWS || cmd == FNU_FBRECT)
+    error = framebuffer_rect_write(rect.x, rect.y, rect.width, rect.height, buf);
   else if (graphics.head == graphics.tail)
     error = FNU_ERR_WOULDBLOCK;
   else
@@ -1304,6 +1312,7 @@ int consoleioctl(struct inode *ip, uint64_t cmd, uint64_t arg) {
   case FNU_FBCLAIM:
   case FNU_FBRELEASE:
   case FNU_FBROWS:
+  case FNU_FBRECT:
   case FNU_FBEVENT:
     return graphics_ioctl(v, cmd, arg);
   case FNU_FBTYPE: {

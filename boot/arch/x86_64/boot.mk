@@ -1,3 +1,11 @@
+# Track BIOS and UEFI separately, including builds within the same second.
+VIDEO_MODE=${VBE_WIDTH:Uauto}x${VBE_HEIGHT:Uauto}-${VBE_FALLBACK_WIDTH}x${VBE_FALLBACK_HEIGHT}
+.for dir in ${BOOT_ARCHDIR} ${BOOT_ARCHDIR}/uefi
+.if !exists(${OBJDIR}/${dir}/video-mode-${VIDEO_MODE})
+.PHONY: ${OBJDIR}/${dir}/video.o
+.endif
+.endfor
+
 BOOT_CFLAGS=${CFLAGS} ${NOFPU_CFLAGS} -m32 -ffreestanding -nostdinc -I. -I${BOOT_ARCHDIR} -DVBE_FALLBACK_WIDTH=${VBE_FALLBACK_WIDTH} -DVBE_FALLBACK_HEIGHT=${VBE_FALLBACK_HEIGHT} ${VBE_FORCE}
 BOOT_LDFLAGS=-m elf_i386
 # PE32+
@@ -56,17 +64,29 @@ ${EFI_LOADER}: ${UEFI_OBJS}
 ${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
 	${CC} ${UEFI_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} -c -o ${.TARGET} ${src}
+.if ${src:T} == "video.c"
+	@rm -f ${.TARGET:H}/video-mode-*
+	@touch ${.TARGET:H}/video-mode-${VIDEO_MODE}
+.endif
 .endfor
 .for src in ${BOOTCOMMON_SRCS}
 ${OBJDIR}/efi/${src:R}.o: ${src} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
 	${CC} ${UEFI_CFLAGS} -c -o ${.TARGET} ${src}
+.if ${src:T} == "video.c"
+	@rm -f ${.TARGET:H}/video-mode-*
+	@touch ${.TARGET:H}/video-mode-${VIDEO_MODE}
+.endif
 .endfor
 
 .for src in ${MBR_ASM} ${STAGE2_ASM} ${STAGE2_SRCS}
 ${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
 	${CC} ${BOOT_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} -c -o ${.TARGET} ${src}
+.if ${src:T} == "video.c"
+	@rm -f ${.TARGET:H}/video-mode-*
+	@touch ${.TARGET:H}/video-mode-${VIDEO_MODE}
+.endif
 .endfor
 
 BOOT_DEPS=${MBR_ASM} ${STAGE2_ASM} ${STAGE2_SRCS} ${UEFI_SRCS} ${UEFI_ASM_SRCS}

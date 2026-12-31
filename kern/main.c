@@ -64,6 +64,8 @@ void kmain(struct fnu_bootinfo *bi) {
   platform_devices();
   driver_framework_init();
   e1000_driver_init();
+  ix_driver_init();
+  vmx_driver_init();
   virtio_net_driver_init();
   re_driver_init();
   platform_storage_init();
@@ -76,6 +78,7 @@ void kmain(struct fnu_bootinfo *bi) {
   ukbd_init();
   ums_init();
   umass_init();
+  urndis_init();
   uaudio_init();
   xhci_driver_init();
   ehci_driver_init();

@@ -5,6 +5,61 @@ The stack is lwIP 2.2.1 under `kern/net/lwip/`, the interface layer in
 
 ## Drivers
 
+### Android USB tethering (`urndis0`)
+
+Connect the phone with a data cable and enable USB tethering. The OpenBSD
+urndis port supports RNDIS devices. Phones exposing only CDC-NCM need a
+different driver. Run `netinfo` to check the link, DHCP lease and default
+route. Ping the reported gateway, then try `resolve google.com` to check DNS.
+Reconnecting a device with the same MAC reuses its interface. A changed
+MAC consumes another interface slot until reboot.
+
+To test with QEMU's USB network adapter as the only NIC, run
+
+```sh
+bmake qemu-live QEMU_NET_OPTS='-device qemu-xhci,id=xhci -netdev user,id=n -device usb-net,netdev=n,bus=xhci.0'
+```
+
+After building the live image, `python3 tools/test-urndis-fnupkg.py`
+tests DHCP, ping, USB reconnection and package management in a disposable
+QEMU snapshot. It requires Python pexpect and the default live login.
+
+### Intel 10 Gigabit Ethernet (`ix0`, experimental)
+
+The OpenBSD ix port uses a single RX/TX queue pair, MSI or INTx and MTU
+1500. Only these Intel (8086) PCI functions are matched.
+
+| Controller | PCI device IDs |
+| --- | --- |
+| 82599 SFP+ (including X520) | 10fb, 1507, 154d |
+| X540-T2 / T1 | 1528, 1560 |
+| X550-T2 / T1 | 1563, 15d1 |
+
+Install a supported SFP+ module or DAC before boot. This port does not
+implement module hotplug, SR-IOV virtual functions, jumbo frames, RSS or
+checksum offload. Check `dmesg` for EEPROM and link setup errors. Use
+`netinfo ix0` to see link speed, DHCP and counters. Each PCI function
+gets a separate interface. The first active interface may already own the
+default route, so test with other network cables disconnected.
+
+The host test in `tools/test-ix.c` checks PCI dispatch, shared MAC operations,
+descriptor reuse and drop handling. Build instructions are in its header.
+It uses simulated register storage. Hardware DMA, PHY negotiation and IRQ
+delivery require verification on a physical NIC.
+
+### VMware VMXNET3 (`vmx0`)
+
+The port uses revision 1, one queue pair, MTU 1500 and a single interrupt
+vector. To test it as the only network adapter, run
+
+```sh
+bmake qemu-live QEMU_NET_OPTS='-netdev user,id=n -device vmxnet3,netdev=n'
+```
+
+After building the image, `python3 tools/test-vmx.py` checks DHCP, 520 ICMP
+replies and link recovery in a QEMU snapshot. It requires Python pexpect.
+The QEMU test does not exercise VMware ESXi.
+
 ### Intel PRO/1000 (`em0`)
 
 `kern/net/e1000.c` sits on Intel's shared code in `third_party/e1000/`,

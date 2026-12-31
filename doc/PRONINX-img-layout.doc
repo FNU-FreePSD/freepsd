@@ -9,7 +9,7 @@ sector 2048  EFI system partition, FAT32, label FNUESP, at least 64 MiB:
                /fnu/ramdisk           root used when there is no fnu-root
 then         fnu-boot, 1 MiB: stage2 as raw sectors
 then         fnu-root, ROOT_MB: UFS2 root, made by makefs
-then         fnu-swap, SWAP_MB (256 MiB): swap, the hibernation image and
+then         fnu-swap, SWAP_MB (32 MiB): swap, the hibernation image and
              the kernel message dump at the end
 last 33      backup GPT
 

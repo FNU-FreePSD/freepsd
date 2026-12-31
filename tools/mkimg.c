@@ -17,7 +17,7 @@
 #define ESP_MIN_MB 64
 #define ESP_SPARE_MB 8
 #define BOOT_MB 1
-#define SWAP_MB 256
+#define SWAP_MB 32
 
 #define ESP_START 2048
 #define GPT_ENTRIES 128

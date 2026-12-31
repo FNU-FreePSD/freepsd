@@ -327,3 +327,63 @@ for byte as FreeBSD `sys/dev/e1000` carries it (BSD-3-Clause, Copyright
 notice (Advanced Micro Devices, coresystems GmbH); `boot/arch/x86_64/realprot.S` is
 the real-to-protected mode switch from NetBSD's boot blocks, BSD-2-Clause.
 Both keep their notices.
+
+## OpenBSD USB RNDIS
+
+`kern/usb/if_urndis.c` ports the control protocol and packet handling from
+[OpenBSD if_urndis.c revision 1.75](https://cvsweb.openbsd.org/src/sys/dev/usb/if_urndis.c?rev=1.75).
+The USB attachment, transfer scheduling and network interface glue use
+OpenProninx APIs. Protocol definitions come from
+[OpenBSD rndis.h revision 1.3](https://cvsweb.openbsd.org/src/sys/dev/rndis.h?rev=1.3).
+The copyright and permission notices are retained in both files.
+
+## OpenBSD ix and vmx Ethernet drivers
+
+The source revisions below refer to the
+[OpenBSD PCI driver tree](https://github.com/openbsd/src/tree/master/sys/dev/pci).
+The original copyright, license and revision headers are retained.
+
+* `kern/net/ix/` ports `if_ix.c` 1.232 with Intel shared code from
+  `ixgbe.c` 1.29, `ixgbe.h` 1.39, `ixgbe_type.h` 1.42,
+  `ixgbe_82599.c` 1.19, `ixgbe_x540.c` 1.13, `ixgbe_x550.c` 1.10
+  and `ixgbe_phy.c` 1.23. The OS bindings use OpenProninx PCI access,
+  MMIO, timers, locks and page allocation. The 82598 and E610 backends
+  are excluded.
+* `kern/net/if_vmx.c` and `kern/net/if_vmxreg.h` adapt OpenBSD
+  `if_vmx.c` 1.97 and `if_vmxreg.h` 1.10 by Tsubai Masanari.
+  The port uses fixed DMA buffers and OpenProninx interrupt and ifnet APIs.
+
+### Intel ix license
+
+```
+  Copyright (c) 2001-2013, Intel Corporation
+  Copyright (c) 2001-2008, Intel Corporation
+  Copyright (c) 2001-2017, Intel Corporation
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+   1. Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+   3. Neither the name of the Intel Corporation nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+```

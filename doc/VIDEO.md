@@ -20,8 +20,20 @@ is the session's terminal.
 
 ## Framebuffer
 
+Build both images with a preferred resolution using
+`bmake VBE_WIDTH=1600 VBE_HEIGHT=900`. Pass both dimensions on each
+invocation, including `bmake qemu-live VBE_WIDTH=1600 VBE_HEIGHT=900`.
+The QEMU targets allocate 1 GiB of RAM by default. Override it with
+`QEMU_RAM=2G` if needed. Interactive targets prefer KVM when /dev/kvm
+exists, with TCG as a fallback. Use `QEMU_ACCEL_OPTS="-accel tcg"`
+to force software emulation.
+
+Plain `bmake` restores automatic selection. No clean build is needed.
+`VBE_FALLBACK_WIDTH` and `VBE_FALLBACK_HEIGHT` change the default only
+when neither EDID nor the current firmware mode supplies a size.
+
 - BIOS: `boot/arch/x86_64/video.c` reads the EDID and picks the VBE mode closest to the
-  panel's native size, or 1024x768 if there is no EDID. `VBE_WIDTH` and
+  panel's native size, falling back to the firmware mode and then 1024x768. `VBE_WIDTH` and
   `VBE_HEIGHT` force a size. Under QEMU the DISPI registers take any size.
 - UEFI: `boot/arch/x86_64/uefi/video.c` does the same with GOP.
 - coreboot: the framebuffer from the coreboot table.
@@ -45,6 +57,11 @@ The screen is kept in RAM and video memory is only written, never read.
 Only changed cells are redrawn and only changed scanline spans are copied.
 A kernel thread repaints 25 times a second (`CONSOLE_REFRESH_HZ`), so heavy
 output costs one repaint. Keyboard echo is immediate.
+
+During an X session the server tracks changes to the screen pixmap using
+X Damage, including the software pointer. It sends packed XRGB8888 rectangles
+to the console via `FNU_FBRECT`. The virtio-gpu driver transfers only these
+rectangles. The original full-row ioctl remains available.
 
 ## Keyboard
 

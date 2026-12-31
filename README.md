@@ -103,6 +103,12 @@ The default `bmake` builds both `obj/PRONINX.img` for direct boot and
 USB or as the first QEMU disk. It starts the installer from a RAM disk
 and needs a separate target disk at least as large as the image.
 
+The compact images reserve 112 MiB for the writable root, 80 MiB for
+the fallback RAM disk and 32 MiB for swap. For more packages or hibernation,
+increase the corresponding sizes at build time. Hibernation needs more
+swap than the memory in use. For example, to recreate the larger layout in a fresh build directory, run
+`bmake OBJDIR=obj-large ROOT_MB=256 RAMDISK_MB=96 SWAP_MB=256`.
+
 The welcome screen offers **Start installation**, **Exit to shell** and
 **Reboot**. Start installation opens the guided whole-disk installer.
 Use the arrow keys, Enter, Tab and Escape. Choose a disk, set a hostname
@@ -171,6 +177,7 @@ Log in on the graphical console as `root` (use your installation password
 or `root` on the live image) and run
 `startx`. This launches TinyWM and `fnuterm`, an X11 terminal using the
 console's BSD teken emulator and a pseudoterminal running `/usr/bin/sh`.
+Use the mouse wheel to scroll terminal history.
 Click **+** or press Alt+Enter to open another terminal. Click a window to
 focus it, drag its title bar to move it, or hold Alt and drag with the right
 mouse button to resize it. Alt+F1 raises the window under the pointer.
@@ -187,6 +194,11 @@ byte order from the target compiler, so the port does not depend on the
 architecture. There is no desktop environment, GLX or accelerated GPU
 driver. Use this root session only in an isolated test environment with
 trusted clients.
+
+## System guides
+
+* [Networking and Android USB tethering](doc/NETWORK.md)
+* [Package management and rollback](doc/FNUPKG.md)
 
 ## License
 

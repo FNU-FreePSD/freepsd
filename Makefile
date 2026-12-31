@@ -22,9 +22,19 @@ QEMU_VIDEO_OPTS?=-device virtio-vga -display gtk,zoom-to-fit=off
 VBE_FALLBACK_WIDTH?=1024
 VBE_FALLBACK_HEIGHT?=768
 VBE_FORCE=
+.if (defined(VBE_WIDTH) && !defined(VBE_HEIGHT)) || (!defined(VBE_WIDTH) && defined(VBE_HEIGHT))
+.error Set VBE_WIDTH and VBE_HEIGHT together
+.endif
 .if defined(VBE_WIDTH) && defined(VBE_HEIGHT)
 VBE_FORCE=-DVBE_WIDTH=${VBE_WIDTH} -DVBE_HEIGHT=${VBE_HEIGHT}
 .endif
+.for dim in VBE_WIDTH VBE_HEIGHT VBE_FALLBACK_WIDTH VBE_FALLBACK_HEIGHT
+.if defined(${dim})
+.if empty(${dim}) || !empty(${dim}:C/[0-9]//g) || !empty(${dim}:M0*) || ${${dim}} > 65535
+.error ${dim} must be a decimal integer from 1 to 65535 without leading zeros
+.endif
+.endif
+.endfor
 CPUS?=2
 QEMU_SMP_OPTS?=-smp cpus=${CPUS},sockets=${CPUS}
 QEMU_NET_OPTS?=-netdev user,id=proninx-net0 -device e1000,netdev=proninx-net0
@@ -432,7 +442,7 @@ ${KERNEL}: ${KERN_OBJS} ${LWIP_OBJS} ${E1000_OBJS} ${LZ4_OBJS} ${ARCH_AUX_OBJS} 
 .for src in ${KERN_SRCS} ${KERN_ASM_SRCS} ${LWIP_SRCS} ${E1000_SRCS} ${LZ4_SRCS} ${ARCH_AUX_SRCS}
 ${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
-	${CC} ${KERN_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} ${src:Mthird_party/lz4/*:C/.+/${LZ4_CFLAGS} ${LZ4_FRAMES}/} ${src:Mkern/hibernate.c:C/.+/${LZ4_CFLAGS}/} ${src:M${ARCH_AUX_DIR}/*:C/.+/${ARCH_AUX_CFLAGS}/} ${src:M${ARCH_AUX_DRIVER}:C/.+/${ARCH_AUX_CFLAGS}/} -fno-pic -Ikern -I${OBJDIR}/kern -Ikern/net -Ikern/storage -Ikern/usb -Ikern/net/lwip/port/include -Ithird_party/lwip/src/include -Ithird_party/e1000 -c -o ${.TARGET} ${src}
+	${CC} ${KERN_CFLAGS} ${src:Mkern/net/ix/ixgbe*.c:C/.+/-Wno-unused-parameter/} ${src:M*.S:C/.+/${ASM_CFLAGS}/} ${src:Mthird_party/lz4/*:C/.+/${LZ4_CFLAGS} ${LZ4_FRAMES}/} ${src:Mkern/hibernate.c:C/.+/${LZ4_CFLAGS}/} ${src:M${ARCH_AUX_DIR}/*:C/.+/${ARCH_AUX_CFLAGS}/} ${src:M${ARCH_AUX_DRIVER}:C/.+/${ARCH_AUX_CFLAGS}/} -fno-pic -Ikern -I${OBJDIR}/kern -Ikern/net -Ikern/storage -Ikern/usb -Ikern/net/lwip/port/include -Ithird_party/lwip/src/include -Ithird_party/e1000 -c -o ${.TARGET} ${src}
 .endfor
 
 # teken state table
@@ -670,9 +680,9 @@ ${OBJDIR}/root.stamp: ${XORG_STAMP} tools/mkpackages.sh tools/mkrepo.sh inc/prod
 # ramdisk and root partition
 # ROOT_MB is the writable fnu-root (room for packages under /usr);
 # RAMDISK_MB is the fallback FNU-LIVE image on the ESP — keep it small.
-ROOT_MB=256
-RAMDISK_MB?=96
-SWAP_MB?=256
+ROOT_MB?=112
+RAMDISK_MB?=80
+SWAP_MB?=32
 ${FS_IMG}: ${OBJDIR}/root.stamp ${MKIMG} tools/mkufs.sh ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
 	sh ${.CURDIR}/tools/mkufs.sh ${MKIMG} ${.TARGET} ${RAMDISK_MB} FNU-LIVE ${ROOT_TREE}
@@ -703,7 +713,15 @@ QEMU_EXTRA_OPTS?=
 .if !defined(RV_BOOT)
 QEMU_DISK?=${OBJDIR}/qemu-disk.img
 QEMU_DISK_SIZE?=1G
-QEMU_RUN=${QEMU} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS} -serial mon:stdio
+QEMU_RAM?=1G
+# Prefer hardware virtualization for interactive sessions. Leave explicit
+# accelerator choices and the single-step debugger alone.
+.if exists(/dev/kvm) && empty(QEMU_EXTRA_OPTS:M-accel*) && empty(QEMU_EXTRA_OPTS:M*accel=*) && empty(QEMU_EXTRA_OPTS:M-enable-kvm) && !make(qemu-debug)
+QEMU_ACCEL_OPTS?=-accel kvm -accel tcg
+.endif
+QEMU_ACCEL_OPTS?=
+QEMU_OPTS=${QEMU_ACCEL_OPTS} -m ${QEMU_RAM} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS}
+QEMU_RUN=${QEMU} ${QEMU_OPTS} -serial mon:stdio
 QEMU_TARGET_DRIVE=-drive file="${QEMU_DISK}",if=none,id=target,format=raw \
 	-device nvme,drive=target,serial=target,bootindex=2
 
@@ -711,18 +729,18 @@ qemu: installer
 	@if [ ! -e "${QEMU_DISK}" ]; then \
 		qemu-img create -f raw "${QEMU_DISK}" "${QEMU_DISK_SIZE}"; \
 	fi
-	${QEMU_RUN} -m 1G -drive file=${OBJDIR}/INSTALL.img,if=none,id=media,format=raw,snapshot=on \
+	${QEMU_RUN} -drive file=${OBJDIR}/INSTALL.img,if=none,id=media,format=raw,snapshot=on \
 		-device nvme,drive=media,serial=installer,bootindex=1 ${QEMU_TARGET_DRIVE}
 qemu-disk:
-	${QEMU_RUN} -m 1G ${QEMU_TARGET_DRIVE}
+	${QEMU_RUN} ${QEMU_TARGET_DRIVE}
 qemu-live: ${IMAGES}
 	${QEMU_RUN} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw
 qemu-uefi: ${IMAGES}
-	sh ${UEFI_RUNNER} ${QEMU} ${PRONINX_IMG} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS}
+	sh ${UEFI_RUNNER} ${QEMU} ${PRONINX_IMG} ${QEMU_OPTS}
 smoke: ${IMAGES}
 	./tools/smoke-qemu.sh ${QEMU} ${PRONINX_IMG}
 qemu-debug: ${IMAGES}
-	${QEMU} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw ${QEMU_EXTRA_OPTS} -serial mon:stdio -gdb tcp::12345 -S
+	${QEMU_RUN} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw -gdb tcp::12345 -S
 .endif
 lldb: ${KERNEL}
 	${LLDB} ${KERNEL} -o 'gdb-remote localhost:12345'

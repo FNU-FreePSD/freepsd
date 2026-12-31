@@ -1,11 +1,6 @@
 #include "uefi.h"
 
-#ifndef VBE_FALLBACK_WIDTH
-#define VBE_FALLBACK_WIDTH 1024
-#endif
-#ifndef VBE_FALLBACK_HEIGHT
-#define VBE_FALLBACK_HEIGHT 768
-#endif
+#include "boot/video_mode.h"
 
 #define EFI_BY_PROTOCOL 2
 
@@ -190,7 +185,7 @@ void video_setup(struct fnu_bootinfo *bi) {
   struct efi_gop_mode_info *m;
   efi_handle owner;
   efi_uintn n;
-  uint32 best = 0, best_score = 0, mode, ew, eh;
+  uint32 best = 0, best_score = 0, mode;
 
   gop = find_gop(&owner);
   if (gop == 0) {
@@ -198,12 +193,12 @@ void video_setup(struct fnu_bootinfo *bi) {
     return;
   }
 
-#if defined(VBE_WIDTH) && defined(VBE_HEIGHT)
-  want_w = VBE_WIDTH;
-  want_h = VBE_HEIGHT;
-  bi->fb.source = FNU_FB_SOURCE_BUILD;
-#else
-  if (panel_size(owner, &ew, &eh)) {
+  uint32 ew, eh;
+  if (VBE_WIDTH != 0) {
+    want_w = VBE_WIDTH;
+    want_h = VBE_HEIGHT;
+    bi->fb.source = FNU_FB_SOURCE_BUILD;
+  } else if (panel_size(owner, &ew, &eh)) {
     want_w = ew;
     want_h = eh;
     bi->fb.source = FNU_FB_SOURCE_EDID;
@@ -214,9 +209,6 @@ void video_setup(struct fnu_bootinfo *bi) {
   } else {
     bi->fb.source = FNU_FB_SOURCE_DEFAULT;
   }
-#endif
-  (void)ew;
-  (void)eh;
 
   for (mode = 0; mode < gop->mode->max_mode; mode++) {
     uint32 score;

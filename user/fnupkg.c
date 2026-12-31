@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <sha2.h>
+#include <time.h>
 
 #include "inc/fnu.h"
 
@@ -67,6 +68,10 @@ static void usage(void) {
       "  install name...     install packages (or .fpkg paths)\n"
       "  remove name...      remove packages\n"
       "  upgrade [name...]   upgrade installed packages from repositories\n"
+      "  rollback name       restore files from the last upgrade\n"
+      "  autoremove [--dry-run]  remove unused automatic dependencies\n"
+      "  clean               delete downloaded package archives\n"
+      "  history             show package operations\n"
       "  files name          list files of an installed package\n"
       "  check [name]        verify checksums of installed files\n"
       "  repo list           list configured repositories\n"
@@ -850,7 +855,7 @@ static int walk_install(const char *stage, const char *relbase, struct walk_ctx 
 
   snprintf(dirpath, sizeof(dirpath), "%s/%s", stage, relbase[0] ? relbase : ".");
   if ((d = opendir(dirpath)) == 0)
-    return 0;
+    return -1;
   while ((de = readdir(d))) {
     char rel[PATH_MAX], dst[PATH_MAX];
     struct stat st;
@@ -1086,7 +1091,7 @@ static int cmd_list(void) {
     char mpath[PATH_MAX];
     snprintf(mpath, sizeof(mpath), "%s/%s", path, names[i]);
     if (meta_load(mpath, &p) == 0)
-      printf("%s-%s  %s\n", p.name, p.version, p.desc);
+      printf("%s-%s  %ld bytes  %s\n", p.name, p.version, p.size, p.desc);
     free(names[i]);
   }
   free(names);
@@ -1109,7 +1114,7 @@ static int cmd_search(const char *pat) {
       if (index_parse_line(line, &p) < 0)
         continue;
       if (contains_ci(p.name, pat) || contains_ci(p.desc, pat)) {
-        printf("%s-%s  %s\n", p.name, p.version, p.desc);
+        printf("%s-%s  %ld bytes  %s\n", p.name, p.version, p.size, p.desc);
         any = 1;
       }
     }
@@ -1132,6 +1137,150 @@ static void print_deps(const struct pkg *p) {
   printf("\n");
 }
 
+static int valid_name(const char *name) {
+  return *name && *name != '.' && !strchr(name, '/') &&
+      !strpbrk(name, "\r\n\t") && strlen(name) < sizeof(((struct pkg *)0)->name);
+}
+
+static int dbpath(char *out, const char *dir, const char *name) {
+  if (!valid_name(name) ||
+      snprintf(out, PATH_MAX, "%s%s/%s", g_root, dir, name) >= PATH_MAX) {
+    warnx("invalid package name or path: %s", name);
+    return -1;
+  }
+  return 0;
+}
+
+static int automatic(const char *name) {
+  char path[PATH_MAX];
+  return dbpath(path, DB "/auto", name) == 0 && access(path, F_OK) == 0;
+}
+
+static void mark_auto(const char *name, int on) {
+  char path[PATH_MAX];
+  if (dbpath(path, DB "/auto", name) < 0) return;
+  if (!on) {
+    if (unlink(path) < 0 && errno != ENOENT) warn("%s", path);
+    return;
+  }
+  if (extract_parent_mkdir(path) < 0) { warn("%s", path); return; }
+  int fd = open(path, O_CREAT | O_WRONLY, 0644);
+  if (fd < 0) warn("%s", path);
+  else close(fd);
+}
+
+static void record(const char *action, const struct pkg *p) {
+  char path[PATH_MAX], stamp[32];
+  time_t now = time(NULL);
+  strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", gmtime(&now));
+  apath(path, sizeof(path), DB "/history");
+  FILE *f = fopen(path, "a");
+  if (!f) { warn("%s", path); return; }
+  fprintf(f, "%s UTC  %s %s %s\n", stamp, action, p->name, p->version);
+  if (fclose(f)) warn("%s", path);
+}
+
+static int cmd_history(void) {
+  char path[PATH_MAX], line[LINE_MAX_LEN];
+  apath(path, sizeof(path), DB "/history");
+  FILE *f = fopen(path, "r");
+  if (!f) {
+    if (errno == ENOENT) return 0;
+    warn("%s", path);
+    return 1;
+  }
+  while (fgets(line, sizeof(line), f)) fputs(line, stdout);
+  int rc = ferror(f);
+  fclose(f);
+  return rc;
+}
+
+static int cmd_clean(void) {
+  char dir[PATH_MAX], path[PATH_MAX];
+  struct dirent *de;
+  long long bytes = 0;
+  int rc = 0;
+  apath(dir, sizeof(dir), CACHE);
+  DIR *d = opendir(dir);
+  if (!d && errno != ENOENT) { warn("%s", dir); return 1; }
+  while (d && (de = readdir(d))) {
+    size_t n = strlen(de->d_name);
+    struct stat st;
+    if (n <= 5 || strcmp(de->d_name + n - 5, ".fpkg")) continue;
+    if (snprintf(path, sizeof(path), "%s/%s", dir, de->d_name) >= (int)sizeof(path) ||
+        lstat(path, &st) < 0) { rc = 1; continue; }
+    if (!S_ISREG(st.st_mode)) continue;
+    if (unlink(path) < 0) { warn("%s", path); rc = 1; }
+    else bytes += st.st_size;
+  }
+  if (d) closedir(d);
+  printf("cleaned %lld bytes\n", bytes);
+  return rc;
+}
+
+static char *listed_file(char *line) {
+  line[strcspn(line, "\n")] = 0;
+  char *rel = strchr(line, ' ');
+  if (!rel) return NULL;
+  while (*rel == ' ') rel++;
+  char *arrow = strstr(rel, " -> ");
+  if (*line == '-' && arrow) *arrow = 0;
+  return rel;
+}
+
+/* Save an installable tree, including the actual locally modified files.
+ * No changes to the running installation until the copy is complete. */
+static int package_files(const char *name, const char *backup, long long *bytes) {
+  char path[PATH_MAX], line[LINE_MAX_LEN], src[PATH_MAX], dst[PATH_MAX], rel[PATH_MAX];
+  if (dbpath(path, FILES, name) < 0) return -1;
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
+  while (fgets(line, sizeof(line), f)) {
+    char *file = listed_file(line);
+    struct stat st;
+    if (!file || safe_rel(file, rel, sizeof(rel)) < 0 || rel[0] == '+' ||
+        snprintf(src, sizeof(src), "%s/%s", g_root, rel) >= (int)sizeof(src) ||
+        lstat(src, &st) < 0) goto fail;
+    if (bytes) *bytes += st.st_size;
+    if (!backup) continue;
+    if (snprintf(dst, sizeof(dst), "%s/%s", backup, rel) >= (int)sizeof(dst) ||
+        extract_parent_mkdir(dst) < 0) goto fail;
+    if (S_ISREG(st.st_mode)) {
+      if (copy_file(src, dst) < 0 || chmod(dst, st.st_mode & 07777) < 0) goto fail;
+    } else if (S_ISLNK(st.st_mode)) {
+      char target[PATH_MAX];
+      ssize_t n = readlink(src, target, sizeof(target));
+      if (n <= 0 || n >= (ssize_t)sizeof(target)) goto fail;
+      target[n] = 0;
+      if (safe_link(target) < 0 || symlink(target, dst) < 0) goto fail;
+    } else goto fail;
+  }
+  if (ferror(f)) goto fail;
+  fclose(f);
+  return 0;
+fail:
+  fclose(f);
+  return -1;
+}
+
+static int snapshot(const char *name, char *stage) {
+  char src[PATH_MAX], dst[PATH_MAX];
+  if (snprintf(stage, PATH_MAX, "%s%s/save.XXXXXX", g_root, DB) >= PATH_MAX ||
+      !mkdtemp(stage)) return -1;
+  if (package_files(name, stage, NULL) < 0) goto fail;
+  if (dbpath(src, INSTALLED, name) < 0 ||
+      snprintf(dst, sizeof(dst), "%s/+META", stage) >= (int)sizeof(dst) ||
+      copy_file(src, dst) < 0) goto fail;
+  if (dbpath(src, DB "/scripts", name) < 0) goto fail;
+  if (access(src, F_OK) == 0 &&
+      (snprintf(dst, sizeof(dst), "%s/+PREREMOVE", stage) >= (int)sizeof(dst) ||
+       copy_file(src, dst) < 0)) goto fail;
+  return 0;
+fail:
+  rm_rf(stage);
+  return -1;
+}
+
 static int cmd_info(const char *name) {
   struct pkg p;
   int repo;
@@ -1144,6 +1293,10 @@ static int cmd_info(const char *name) {
     printf("name: %s\nversion: %s\narch: %s\ndesc: %s\nstate: installed\n",
         p.name, p.version, p.arch, p.desc);
     print_deps(&p);
+    long long bytes = 0;
+    if (package_files(name, NULL, &bytes) == 0)
+      printf("installed size: %lld bytes\n", bytes);
+    printf("reason: %s\n", automatic(name) ? "dependency" : "manual");
     return 0;
   }
   load_repos();
@@ -1152,6 +1305,7 @@ static int cmd_info(const char *name) {
   printf("name: %s\nversion: %s\narch: %s\ndesc: %s\nfile: %s\nsha256: %s\n",
       p.name, p.version, p.arch, p.desc, p.file, p.sha);
   print_deps(&p);
+  printf("download size: %ld bytes\n", p.size);
   printf("state: available (repo %d)\n", repo);
   return 0;
 }
@@ -1280,56 +1434,57 @@ static int install_one(const char *name, int depth);
 
 static void stage_cleanup(const char *stage) { rm_rf(stage); }
 
-static int install_fpkg(const char *fpkg, int depth) {
-  char stage[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
+static int remove_one(const char *name, int replacing);
+static int install_stage(const char *stage, int depth, const char *replace) {
+  char path[PATH_MAX], tmp[PATH_MAX], save[PATH_MAX], backup[PATH_MAX];
   struct pkg meta;
   char listpath[PATH_MAX], jpath[PATH_MAX];
   FILE *list, *journal;
-  int k;
+  int k, removed = 0, was_auto = 0;
 
-  (void)depth;
-  snprintf(tmp, sizeof(tmp), "%s/stage.XXXXXX", DB);
-  apath(stage, sizeof(stage), tmp);
-  {
-    char *slash = strrchr(stage, '/');
-    if (slash) {
-      char save = *slash;
-      *slash = 0;
-      mkdir_p(stage, 0755);
-      *slash = save;
-    }
-  }
-  if (mkdtemp(stage) == 0)
-    err(1, "mkdtemp");
-
-  if (tar_extract(fpkg, stage) < 0) {
-    warn("%s: extract", fpkg);
-    goto fail;
-  }
   snprintf(path, sizeof(path), "%s/+META", stage);
-  if (meta_load(path, &meta) < 0) {
-    warnx("%s: bad +META", fpkg);
+  if (meta_load(path, &meta) < 0 || !valid_name(meta.name) ||
+      (replace && strcmp(meta.name, replace))) {
+    warnx("%s: bad +META", stage);
     goto fail;
   }
   if (strcmp(meta.arch, MACHINE_ARCH) != 0 && strcmp(meta.arch, "any") != 0)
     warnx("%s: built for %s, running on %s", meta.name, meta.arch, MACHINE_ARCH);
 
   for (k = 0; k < meta.ndeps; k++) {
+    if (!valid_name(meta.depends[k])) {
+      warnx("%s: invalid dependency", meta.name);
+      goto fail;
+    }
     if (!is_installed(meta.depends[k]) &&
         install_one(meta.depends[k], depth + 1) < 0) {
       warnx("%s: dependency %s failed", meta.name, meta.depends[k]);
       goto fail;
     }
   }
-  if (is_installed(meta.name)) {
+  if (!replace && is_installed(meta.name)) {
+    if (!depth) mark_auto(meta.name, 0);
     // idempotent success for plain install; caller may remove first to force
     warnx("%s: already installed (use upgrade or remove first)", meta.name);
-    stage_cleanup(stage);
     return 0;
   }
 
-  if (run_script(stage, "+PREINSTALL") < 0)
+  if (replace) {
+    was_auto = automatic(replace);
+    if (dbpath(backup, DB "/rollback", replace) < 0 ||
+        extract_parent_mkdir(backup) < 0 || snapshot(replace, save) < 0) {
+      warnx("%s: could not save installed files", replace);
+      return -1;
+    }
+  }
+  if (run_script(stage, "+PREINSTALL") < 0) {
+    if (replace) rm_rf(save);
     goto fail;
+  }
+  if (replace) {
+    if (remove_one(replace, 1) < 0) { rm_rf(save); return -1; }
+    removed = 1;
+  }
 
   // keep +PREREMOVE for later removal
   {
@@ -1375,18 +1530,16 @@ static int install_fpkg(const char *fpkg, int depth) {
     ctx.list = list;
     ctx.install = 1;
     ctx.journal = journal;
-    if (walk_install(stage, "", &ctx) < 0) {
-      fclose(list);
-      fclose(journal);
+    int failed = walk_install(stage, "", &ctx) < 0 || ferror(list) || ferror(journal);
+    if (fclose(list) != 0) failed = 1;
+    if (fclose(journal) != 0) failed = 1;
+    if (failed) {
       warnx("%s: install failed, rolling back", meta.name);
       rollback_journal(jpath);
       unlink(listpath);
-      stage_cleanup(stage);
-      return -1;
+      goto fail;
     }
   }
-  fclose(list);
-  fclose(journal);
 
   // installed meta — only after files are in place
   snprintf(tmp, sizeof(tmp), INSTALLED "/%s", meta.name);
@@ -1404,19 +1557,11 @@ static int install_fpkg(const char *fpkg, int depth) {
     char msrc[PATH_MAX];
     snprintf(msrc, sizeof(msrc), "%s/+META", stage);
     if (copy_file(msrc, path) < 0) {
-      FILE *o = fopen(path, "w");
-      if (o) {
-        fprintf(o, "name=%s\nversion=%s\narch=%s\ndesc=%s\n", meta.name,
-            meta.version, meta.arch, meta.desc);
-        if (meta.ndeps) {
-          int d;
-          fprintf(o, "depends=");
-          for (d = 0; d < meta.ndeps; d++)
-            fprintf(o, "%s%s", d ? "," : "", meta.depends[d]);
-          fprintf(o, "\n");
-        }
-        fclose(o);
-      }
+      warn("%s", path);
+      unlink(path);
+      rollback_journal(jpath);
+      unlink(listpath);
+      goto fail;
     }
   }
   unlink(jpath);
@@ -1425,16 +1570,54 @@ static int install_fpkg(const char *fpkg, int depth) {
     // package is registered; leave files — scripts failed after commit
     warnx("%s: +POSTINSTALL failed after install", meta.name);
   }
+  mark_auto(meta.name, replace ? was_auto : depth > 0);
+  if (replace) {
+    if (rm_rf(backup) < 0 || rename(save, backup) < 0)
+      warnx("previous version retained at %s", save);
+  }
+  record(!replace ? "install" : !strcmp(stage, backup) ? "rollback" : "upgrade", &meta);
   printf("installed %s-%s\n", meta.name, meta.version);
-  stage_cleanup(stage);
   return 0;
 
+fail:
+  if (removed) {
+    if (install_stage(save, was_auto, NULL) == 0)
+      rm_rf(save);
+    else
+      warnx("restore failed, saved files at %s", save);
+  }
+  return -1;
+}
+
+static int install_fpkg(const char *fpkg, int depth, const char *replace) {
+  char stage[PATH_MAX], tmp[PATH_MAX];
+  snprintf(tmp, sizeof(tmp), "%s/stage.XXXXXX", DB);
+  apath(stage, sizeof(stage), tmp);
+  {
+    char *slash = strrchr(stage, '/');
+    if (slash) {
+      char save = *slash;
+      *slash = 0;
+      mkdir_p(stage, 0755);
+      *slash = save;
+    }
+  }
+  if (mkdtemp(stage) == 0)
+    err(1, "mkdtemp");
+
+  if (tar_extract(fpkg, stage) < 0) {
+    warn("%s: extract", fpkg);
+    goto fail;
+  }
+  int rc = install_stage(stage, depth, replace);
+  stage_cleanup(stage);
+  return rc;
 fail:
   stage_cleanup(stage);
   return -1;
 }
 
-static int install_one(const char *name, int depth) {
+static int install_package(const char *name, int depth, int upgrade) {
   struct pkg p;
   int repo;
   char dst[PATH_MAX], tmp[PATH_MAX];
@@ -1445,10 +1628,13 @@ static int install_one(const char *name, int depth) {
   }
   if (strchr(name, '/') || (strlen(name) > 5 &&
           strcmp(name + strlen(name) - 5, ".fpkg") == 0))
-    return install_fpkg(name, depth);
+    return install_fpkg(name, depth, NULL);
 
-  if (is_installed(name))
+  if (!valid_name(name)) return -1;
+  if (!upgrade && is_installed(name)) {
+    if (!depth) mark_auto(name, 0);
     return 0;
+  }
 
   load_repos();
   if (index_find2(name, &p, &repo) < 0) {
@@ -1495,7 +1681,11 @@ static int install_one(const char *name, int depth) {
       return -1;
     }
   }
-  return install_fpkg(dst, depth);
+  return install_fpkg(dst, depth, upgrade ? name : NULL);
+}
+
+static int install_one(const char *name, int depth) {
+  return install_package(name, depth, 0);
 }
 
 static int cmd_install(int argc, char **argv) {
@@ -1509,7 +1699,8 @@ static int cmd_install(int argc, char **argv) {
   return rc;
 }
 
-static int remove_one(const char *name) {
+static int remove_one(const char *name, int replacing) {
+  if (!valid_name(name)) return -1;
   char path[PATH_MAX], tmp[PATH_MAX], line[LINE_MAX_LEN];
   FILE *f;
   struct pkg p;
@@ -1522,7 +1713,7 @@ static int remove_one(const char *name) {
     warnx("%s: not installed", name);
     return -1;
   }
-  if (reverse_deps(name, dependent, sizeof(dependent))) {
+  if (!replacing && reverse_deps(name, dependent, sizeof(dependent))) {
     warnx("%s: required by %s", name, dependent);
     return -1;
   }
@@ -1554,7 +1745,7 @@ static int remove_one(const char *name) {
   apath(path, sizeof(path), path);
   if ((f = fopen(path, "r")) == 0) {
     warn("%s", path);
-    // still drop meta so the package does not stick forever
+    return -1;
   } else {
     while (fgets(line, sizeof(line), f)) {
       char *rel, *psep;
@@ -1593,7 +1784,11 @@ static int remove_one(const char *name) {
   strlcpy(tmp, INSTALLED "/%s", sizeof(tmp));
   snprintf(path, sizeof(path), tmp, name);
   apath(path, sizeof(path), path);
-  unlink(path);
+  if (unlink(path) < 0) return -1;
+  if (replacing) return 0;
+  if (dbpath(path, DB "/rollback", name) == 0) rm_rf(path);
+  mark_auto(name, 0);
+  record("remove", &p);
   printf("removed %s-%s\n", p.name, p.version);
   return 0;
 }
@@ -1604,7 +1799,7 @@ static int cmd_remove(int argc, char **argv) {
   if (argc < 1)
     usage();
   for (i = 0; i < argc; i++)
-    if (remove_one(argv[i]) < 0)
+    if (remove_one(argv[i], 0) < 0)
       rc = 1;
   return rc;
 }
@@ -1632,9 +1827,7 @@ static int upgrade_one(const char *name) {
     return 0;
   }
   printf("upgrading %s %s -> %s\n", name, inst.version, avail.version);
-  if (remove_one(name) < 0)
-    return -1;
-  return install_one(name, 0);
+  return install_package(name, 0, 1);
 }
 
 static int cmd_upgrade(int argc, char **argv) {
@@ -1677,6 +1870,65 @@ static int cmd_upgrade(int argc, char **argv) {
       if (upgrade_one(argv[i]) < 0)
         rc = 1;
   }
+  return rc;
+}
+
+static int cmd_rollback(const char *name) {
+  char stage[PATH_MAX], path[PATH_MAX];
+  struct pkg p;
+  if (dbpath(stage, DB "/rollback", name) < 0 || !is_installed(name) ||
+      snprintf(path, sizeof(path), "%s/+META", stage) >= (int)sizeof(path) ||
+      meta_load(path, &p) < 0 || strcmp(p.name, name)) {
+    warnx("%s: no saved upgrade", name);
+    return 1;
+  }
+  if (install_stage(stage, 0, name) < 0) return 1;
+  return 0;
+}
+
+/* Remove leaves in dependency order. A dry run simulates the same plan. */
+static int cmd_autoremove(int dry) {
+  struct node { struct pkg pkg; int automatic, removed; } *nodes = NULL;
+  int n = 0, progress, rc = 1;
+  char path[PATH_MAX];
+  apath(path, sizeof(path), INSTALLED);
+  DIR *d = opendir(path);
+  if (!d) return errno == ENOENT ? 0 : 1;
+  struct dirent *de;
+  while ((de = readdir(d))) {
+    if (*de->d_name == '.') continue;
+    if (n % 16 == 0) {
+      nodes = realloc(nodes, (n + 16) * sizeof(*nodes));
+      if (!nodes) err(1, "realloc");
+    }
+    if (dbpath(path, INSTALLED, de->d_name) < 0 ||
+        meta_load(path, &nodes[n].pkg) < 0 || strcmp(nodes[n].pkg.name, de->d_name)) {
+      warnx("cannot read installed metadata for %s", de->d_name);
+      goto out;
+    }
+    nodes[n].automatic = automatic(de->d_name);
+    nodes[n++].removed = 0;
+  }
+  do {
+    progress = 0;
+    for (int i = 0; i < n; i++) {
+      if (!nodes[i].automatic || nodes[i].removed) continue;
+      const char *name = nodes[i].pkg.name;
+      int needed = 0;
+      for (int j = 0; j < n && !needed; j++)
+        if (!nodes[j].removed)
+          for (int k = 0; k < nodes[j].pkg.ndeps; k++)
+            if (!strcmp(nodes[j].pkg.depends[k], name)) needed = 1;
+      if (needed) continue;
+      if (dry) printf("would remove %s\n", name);
+      else if (remove_one(name, 0) < 0) goto out;
+      nodes[i].removed = progress = 1;
+    }
+  } while (progress);
+  rc = 0;
+out:
+  closedir(d);
+  free(nodes);
   return rc;
 }
 
@@ -1733,7 +1985,16 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  if (strcmp(argv[0], "update") == 0) {
+  if (!strcmp(argv[0], "clean") && argc == 1) {
+    rc = cmd_clean();
+  } else if (!strcmp(argv[0], "history") && argc == 1) {
+    rc = cmd_history();
+  } else if (!strcmp(argv[0], "rollback") && argc == 2) {
+    rc = cmd_rollback(argv[1]);
+  } else if (!strcmp(argv[0], "autoremove") &&
+             (argc == 1 || (argc == 2 && !strcmp(argv[1], "--dry-run")))) {
+    rc = cmd_autoremove(argc == 2);
+  } else if (strcmp(argv[0], "update") == 0) {
     load_repos();
     rc = cmd_update();
   } else if (strcmp(argv[0], "search") == 0) {
