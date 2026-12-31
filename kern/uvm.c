@@ -14,7 +14,7 @@
 #include "sleeplock.h"
 #include "mutex.h"
 #include "uvm.h"
-#include "x86.h"
+#include <machine/pte.h>
 
 static struct {
   struct mutex lock;
@@ -33,7 +33,7 @@ void uvminit(void) {
 
 static void tlb_flush(struct process *pr) {
   if (curproc != 0 && curproc->p_p == pr)
-    lcr3(V2P(pr->pgdir));
+    tlb_flush_local();
   if (pr->ps_nthreads > 1)
     tlb_shootdown();
 }
@@ -365,18 +365,18 @@ static void unmap_page(struct proc *p, struct vm_entry *e, uintptr_t va,
 
   if (pte == 0)
     return;
-  if (*pte & PTE_SWAPPED) {
+  if (pte_swapped(*pte)) {
     swap_free_slot(*pte);
     *pte = 0;
     return;
   }
-  if (!(*pte & PTE_P))
+  if (!pte_present(*pte))
     return;
-  addr = P2V(PTE_ADDR(*pte));
+  addr = pte_page(*pte);
   p->p_p->rss--;
-  if (*pte & PTE_CACHE) {
+  if (pte_cached(*pte)) {
     pg = page_of_addr(e->obj, addr);
-    if (pg != 0 && (*pte & PTE_D) && e->shared && (*pte & PTE_W))
+    if (pg != 0 && pte_dirty(*pte) && e->shared && pte_writable(*pte))
       pg->dirty = 1;
     *pte = 0;
     if (pg != 0)
@@ -395,9 +395,7 @@ static int fault_in_entry(struct proc *p, struct vm_entry *e, uintptr_t va,
   pte_t *pte;
   struct vm_page *pg;
   char *mem;
-  pte_t perm = e->prot != 0 ? PTE_U : 0;
-  pte_t nx = (e->prot & FNU_MEM_EXEC) ? 0 : vm_nx();
-  pte_t w = (e->prot & FNU_MEM_WRITE) ? PTE_W : 0;
+  int w = (e->prot & FNU_MEM_WRITE) != 0;
   int err = 0;
 
   if (force && e->shared && !w)
@@ -410,19 +408,19 @@ static int fault_in_entry(struct proc *p, struct vm_entry *e, uintptr_t va,
   pte = hat_pte(p->p_p->pgdir, (void *)page, WALK_NOSLEEP);
   if (pte == 0)
     return FNU_ERR_NOMEMORY;
-  if ((*pte & PTE_P) && !(*pte & PTE_CACHE)) {
-    if (write && w && !(*pte & PTE_W)) {
-      *pte |= PTE_W;
+  if (pte_present(*pte) && !pte_cached(*pte)) {
+    if (write && w && !pte_writable(*pte)) {
+      pte_allow_write(pte);
       tlb_flush(p->p_p);
     }
     return 0;
   }
-  if ((*pte & PTE_P) && (*pte & PTE_CACHE)) {
+  if (pte_present(*pte) && pte_cached(*pte)) {
     if (!write)
       return 0;
     if (e->shared) {
-      *pte |= PTE_W;
-      pg = page_of_addr(e->obj, P2V(PTE_ADDR(*pte)));
+      pte_allow_write(pte);
+      pg = page_of_addr(e->obj, pte_page(*pte));
       if (pg != 0)
         pg->dirty = 1;
       tlb_flush(p->p_p);
@@ -430,9 +428,9 @@ static int fault_in_entry(struct proc *p, struct vm_entry *e, uintptr_t va,
     }
     if ((mem = page_alloc_user()) == 0)
       return FNU_ERR_NOMEMORY;
-    memmove(mem, P2V(PTE_ADDR(*pte)), PGSIZE);
-    pg = page_of_addr(e->obj, P2V(PTE_ADDR(*pte)));
-    *pte = V2P(mem) | PTE_P | perm | w | nx;
+    memmove(mem, pte_page(*pte), PGSIZE);
+    pg = page_of_addr(e->obj, pte_page(*pte));
+    *pte = pte_map(mem, e->prot, 0, w);
     tlb_flush(p->p_p);
     if (pg != 0)
       page_release(e->obj, pg);
@@ -443,7 +441,7 @@ static int fault_in_entry(struct proc *p, struct vm_entry *e, uintptr_t va,
     if ((mem = page_alloc_user()) == 0)
       return FNU_ERR_NOMEMORY;
     memset(mem, 0, PGSIZE);
-    *pte = V2P(mem) | PTE_P | perm | w | nx;
+    *pte = pte_map(mem, e->prot, 0, w);
     p->p_p->rss++;
     return 0;
   }
@@ -454,7 +452,6 @@ static int fault_in_entry(struct proc *p, struct vm_entry *e, uintptr_t va,
   if (pg == 0)
     return err;
   if (e->shared && w && write) {
-    perm |= PTE_W;
     pg->dirty = 1;
   }
   if (!e->shared && write) {
@@ -464,11 +461,11 @@ static int fault_in_entry(struct proc *p, struct vm_entry *e, uintptr_t va,
     }
     memmove(mem, pg->addr, PGSIZE);
     page_release(e->obj, pg);
-    *pte = V2P(mem) | PTE_P | perm | w | nx;
+    *pte = pte_map(mem, e->prot, 0, w);
     p->p_p->rss++;
     return 0;
   }
-  *pte = V2P(pg->addr) | PTE_P | perm | PTE_CACHE | nx;
+  *pte = pte_map(pg->addr, e->prot, 1, e->shared && w && write);
   p->p_p->rss++;
   return 0;
 }
@@ -497,7 +494,7 @@ int vm_fault(struct proc *p, uintptr_t va, int write) {
     }
     r = FNU_ERR_FAULT;
     pte = hat_pte(pr->pgdir, (void *)PGROUNDDOWN(va), 0);
-    if (pte != 0 && (*pte & PTE_SWAPPED))
+    if (pte != 0 && pte_swapped(*pte))
       r = nofault ? FNU_ERR_WOULDBLOCK : swap_in(pte, pr);
     else if ((e = entry_find(p, va)) != 0)
       r = fault_in_entry(p, e, va, write, 0, nofault);
@@ -529,15 +526,15 @@ int vm_write_force(struct proc *p, uintptr_t va, const void *src, size_t len) {
     if (va >= USERTOP || (e = entry_find(p, va)) == 0)
       break;
     pte = hat_pte(pr->pgdir, (void *)page, 0);
-    if (pte != 0 && (*pte & PTE_SWAPPED) && swap_in(pte, pr) != 0)
+    if (pte != 0 && pte_swapped(*pte) && swap_in(pte, pr) != 0)
       break;
     if (fault_in_entry(p, e, va, 1, 1, 0) != 0 ||
-        (pte = hat_pte(pr->pgdir, (void *)page, 0)) == 0 || !(*pte & PTE_P))
+        (pte = hat_pte(pr->pgdir, (void *)page, 0)) == 0 || !pte_present(*pte))
       break;
     n = PGSIZE - (va - page);
     if (n > len)
       n = len;
-    memmove((char *)P2V(PTE_ADDR(*pte)) + (va - page), from, n);
+    memmove((char *)pte_page(*pte) + (va - page), from, n);
     va += n;
     from += n;
     len -= n;
@@ -843,18 +840,9 @@ int vm_mprotect(struct proc *p, uintptr_t addr, size_t len, int prot) {
     }
     e->prot = prot;
     for (a = e->start; a < e->end; a += PGSIZE) {
-      if ((pte = hat_pte(p->p_p->pgdir, (void *)a, 0)) == 0 || !(*pte & PTE_P))
+      if ((pte = hat_pte(p->p_p->pgdir, (void *)a, 0)) == 0 || !pte_present(*pte))
         continue;
-      if (!(prot & FNU_MEM_WRITE))
-        *pte &= ~(pte_t)PTE_W;
-      if (prot & FNU_MEM_EXEC)
-        *pte &= ~PTE_NX;
-      else
-        *pte |= vm_nx();
-      if (!(prot & (FNU_MEM_READ | FNU_MEM_WRITE | FNU_MEM_EXEC)))
-        *pte &= ~(pte_t)PTE_U;
-      else
-        *pte |= PTE_U;
+      pte_protect(pte, prot);
     }
   }
   tlb_flush(p->p_p);
@@ -897,14 +885,14 @@ int vm_msync(struct proc *p, uintptr_t addr, size_t len) {
       continue;
     for (a = e->start > addr ? e->start : addr; a < end && a < e->end; a += PGSIZE) {
       pte = hat_pte(p->p_p->pgdir, (void *)a, 0);
-      if (pte == 0 || !(*pte & PTE_P) || !(*pte & PTE_CACHE))
+      if (pte == 0 || !pte_present(*pte) || !pte_cached(*pte))
         continue;
-      pg = page_of_addr(e->obj, P2V(PTE_ADDR(*pte)));
+      pg = page_of_addr(e->obj, pte_page(*pte));
       if (pg == 0)
         continue;
-      if (*pte & PTE_D) {
+      if (pte_dirty(*pte)) {
         pg->dirty = 1;
-        *pte &= ~(pte_t)PTE_D;
+        pte_clear_dirty(pte);
       }
       if (page_writeback(e->obj, pg) != 0)
         error = FNU_ERR_IO;
@@ -934,27 +922,27 @@ int vm_fork(struct proc *parent, struct proc *child) {
     tail = &ne->next;
     for (a = e->start; a < e->end; a += PGSIZE) {
       pte = hat_pte(parent->p_p->pgdir, (void *)a, 0);
-      if (pte == 0 || !(*pte & (PTE_P | PTE_SWAPPED)))
+      if (pte == 0 || (!pte_present(*pte) && !pte_swapped(*pte)))
         continue;
       if ((npte = hat_pte(child->p_p->pgdir, (void *)a, 1)) == 0)
         goto bad;
-      if (*pte & PTE_SWAPPED) {
+      if (pte_swapped(*pte)) {
         if ((mem = page_alloc_wait(1)) == 0)
           goto bad;
         if (swap_read_slot(*pte, mem) < 0) {
           page_free(mem);
           goto bad;
         }
-        *npte = V2P(mem) | PTE_P | (*pte & (PTE_U | PTE_W | PTE_NX));
+        *npte = pte_swap_in(*pte, mem);
         child->p_p->rss++;
         continue;
       }
-      if (*pte & PTE_CACHE) {
-        struct vm_page *pg = page_of_addr(e->obj, P2V(PTE_ADDR(*pte)));
+      if (pte_cached(*pte)) {
+        struct vm_page *pg = page_of_addr(e->obj, pte_page(*pte));
         if (pg == 0)
           continue;
         if (!e->shared)
-          *pte &= ~(pte_t)PTE_W;
+          pte_deny_write(pte);
         mtx_enter(&uvm.lock);
         pg->refs++;
         mtx_leave(&uvm.lock);
@@ -964,8 +952,8 @@ int vm_fork(struct proc *parent, struct proc *child) {
       }
       if ((mem = page_alloc_wait(1)) == 0)
         goto bad;
-      memmove(mem, P2V(PTE_ADDR(*pte)), PGSIZE);
-      *npte = V2P(mem) | PTE_FLAGS(*pte);
+      memmove(mem, pte_page(*pte), PGSIZE);
+      *npte = pte_copy_page(*pte, mem);
       child->p_p->rss++;
     }
   }
@@ -1106,7 +1094,7 @@ static int slot_io(uint64_t s, char *page, int npages, int write) {
   return err ? -1 : 0;
 }
 
-void swap_free_slot(pte_t pte) { slot_free(PTE_SLOT(pte)); }
+void swap_free_slot(pte_t pte) { slot_free(pte_slot(pte)); }
 
 // HIBERNATE
 int swap_hib_region(uint dev, uint64_t limit, uint64_t *lo, uint64_t *hi) {
@@ -1154,7 +1142,7 @@ void swap_hib_hold(uint dev, uint64_t lo, uint64_t hi, int hold) {
 int swap_read_slot(pte_t pte, char *mem) {
   if (!swap.on)
     return -1;
-  return slot_io(PTE_SLOT(pte), mem, 1, 0);
+  return slot_io(pte_slot(pte), mem, 1, 0);
 }
 
 int swapon(struct inode *ip) {
@@ -1213,7 +1201,7 @@ static int drain_process(struct proc *p) {
   for (e = pr->vm; e != 0; e = e->next)
     for (a = e->start; a < e->end; a += PGSIZE) {
       pte = hat_pte(pr->pgdir, (void *)a, 0);
-      if (pte != 0 && (*pte & PTE_SWAPPED) && swap_in(pte, pr) != 0)
+      if (pte != 0 && pte_swapped(*pte) && swap_in(pte, pr) != 0)
         return -1;
     }
   return 0;
@@ -1287,7 +1275,7 @@ int swapoff(void) {
 
 // 0, NOMEMORY, or IO when the slot won't read
 int swap_in(pte_t *pte, struct process *pr) {
-  uint64_t s = PTE_SLOT(*pte);
+  uint64_t s = pte_slot(*pte);
   char *mem;
 
   if (!swap.on)
@@ -1298,7 +1286,7 @@ int swap_in(pte_t *pte, struct process *pr) {
     page_free(mem);
     return FNU_ERR_IO;
   }
-  *pte = V2P(mem) | PTE_P | (*pte & (PTE_U | PTE_W | PTE_NX));
+  *pte = pte_swap_in(*pte, mem);
   pr->rss++;
   slot_free(s);
   swap.ins++;
@@ -1316,11 +1304,11 @@ static int swap_out_run(struct proc *p, pte_t **ptes, int n) {
     if ((got = slot_alloc_run(swap.cluster != 0 ? n - i : 1, &s)) == 0)
       break;
     if (got == 1)
-      buf = P2V(PTE_ADDR(*ptes[i]));
+      buf = pte_page(*ptes[i]);
     else {
       buf = swap.cluster;
       for (k = 0; k < got; k++)
-        memmove(buf + k * PGSIZE, P2V(PTE_ADDR(*ptes[i + k])), PGSIZE);
+        memmove(buf + k * PGSIZE, pte_page(*ptes[i + k]), PGSIZE);
     }
     if (slot_io(s, buf, got, 1) < 0) {
       swap.bad += (uint64_t)got;
@@ -1330,9 +1318,9 @@ static int swap_out_run(struct proc *p, pte_t **ptes, int n) {
     }
     for (k = 0; k < got; k++) {
       pte_t *pte = ptes[i + k];
-      char *addr = P2V(PTE_ADDR(*pte));
+      char *addr = pte_page(*pte);
 
-      *pte = SLOT_PTE(s + (uint64_t)k) | PTE_SWAPPED | (*pte & (PTE_U | PTE_W | PTE_NX));
+      *pte = pte_swap_out(*pte, s + (uint64_t)k);
       page_free(addr);
     }
     swap.outs += (uint64_t)got;
@@ -1367,10 +1355,10 @@ static int pageout_range(struct proc *p, uintptr_t lo, uintptr_t hi, int want,
   for (a = lo; a < hi && taken + n < want && kalloc_nfree() < pageout_target();
        a += PGSIZE) {
     pte = hat_pte(p->p_p->pgdir, (void *)a, 0);
-    if (pte == 0 || !(*pte & PTE_P) || !(*pte & PTE_U) || (*pte & PTE_CACHE))
+    if (pte == 0 || !pte_present(*pte) || !pte_user(*pte) || pte_cached(*pte))
       continue;
-    if (*pte & PTE_A) {
-      *pte &= ~(pte_t)PTE_A;
+    if (pte_accessed(*pte)) {
+      pte_clear_accessed(pte);
       continue;
     }
     run[n++] = pte;

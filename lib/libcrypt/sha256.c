@@ -27,12 +27,7 @@
 static void SHA256Pad(SHA2_CTX *);
 
 #ifndef SHA256_SMALL
-#if defined(__aarch64__)
-#define HAVE_SHA256_BLOCK
-#elif defined(__amd64__)
-#define HAVE_SHA256_BLOCK
-#define HAVE_SHA256_BLOCK_GENERIC
-#endif
+#include <sha2_arch.h>
 #endif
 
 static inline void

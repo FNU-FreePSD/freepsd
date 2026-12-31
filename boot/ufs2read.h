@@ -16,6 +16,7 @@ struct ufs2rd {
   uint8 dir[UFS2RD_DIRBLK];
 };
 
+int ufs2rd_mode(struct ufs2rd *u, uint32 ino, uint16 *mode);
 int ufs2rd_mount(struct ufs2rd *u);
 int ufs2rd_lookup(struct ufs2rd *u, const char *path, uint32 *ino, uint64 *size);
 int ufs2rd_read(struct ufs2rd *u, uint32 ino, uint64 off, void *dst, uint32 n);

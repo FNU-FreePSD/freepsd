@@ -3,7 +3,7 @@
 #include "defs.h"
 #include "inc/stdbool.h"
 #include "pci.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 typedef uint64_t u64;
 typedef uint32_t u32;

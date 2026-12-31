@@ -1,5 +1,6 @@
 // SYSCTL
 #include "defs.h"
+#include <abi/param.h>
 #include "malloc.h"
 #include "inc/abi.h"
 #include "inc/error.h"
@@ -415,7 +416,7 @@ static int s_version(char *o, size_t n) {
   return sysctl_str(o, n, FNU_PRODUCT_NAME " " FNU_PRODUCT_VERSION " (" FNU_PRODUCT_VENDOR ")");
 }
 static int s_fnuversion(char *o, size_t n) { return sysctl_str(o, n, FNU_VERSION); }
-static int s_machine(char *o, size_t n) { return sysctl_str(o, n, "amd64"); }
+static int s_machine(char *o, size_t n) { return sysctl_str(o, n, FNU_MACHINE); }
 static int s_model(char *o, size_t n) {
   struct fnu_hwinfo hw;
 

@@ -2,22 +2,10 @@
 #include "font.h"
 #include "inc/abi.h"
 #include "inc/bootinfo.h"
-#include "realmode.h"
-#include "vesa.h"
+#include "display_driver.h"
 #include "memlayout.h"
 #include "virtio_gpu.h"
-#include "x86.h"
 
-
-#define VBE_DISPI_IOPORT_INDEX 0x01CE
-#define VBE_DISPI_IOPORT_DATA 0x01CF
-#define VBE_DISPI_INDEX_ID 0x0
-#define VBE_DISPI_INDEX_XRES 0x1
-#define VBE_DISPI_INDEX_YRES 0x2
-#define VBE_DISPI_INDEX_BPP 0x3
-#define VBE_DISPI_INDEX_ENABLE 0x4
-#define VBE_DISPI_INDEX_VIRT_WIDTH 0x6
-#define VBE_DISPI_INDEX_VIDEO_MEMORY_64K 0xa
 
 static volatile uchar *pixels;
 static uchar *canvas;
@@ -35,7 +23,6 @@ static uint rows;
 static uint cell_width;
 static uint cell_height;
 static int initialization_error;
-static int dispi_detected;
 static int on_gpu;
 
 static uint32_t *dirty_lo;
@@ -59,16 +46,6 @@ struct dec_cell {
 static struct dec_cell *dec_cells;
 static uint64_t *scanline_buf64;
 
-static inline void dispi_write(uint16_t reg, uint16_t val) {
-  outw(VBE_DISPI_IOPORT_INDEX, reg);
-  outw(VBE_DISPI_IOPORT_DATA, val);
-}
-
-static inline uint16_t dispi_read(uint16_t reg) {
-  outw(VBE_DISPI_IOPORT_INDEX, reg);
-  return inw(VBE_DISPI_IOPORT_DATA);
-}
-
 static uint16_t direct_palette[16];
 
 static const uint32_t vga_palette[16] = {
@@ -81,7 +58,6 @@ static void *mapped;
 static uint64_t mapped_phys;
 static uint64_t mapped_size;
 
-static struct fnu_framebuffer *fbmode(void);
 
 static void build_direct_palette(void) {
   const struct fnu_framebuffer *info = fbmode();
@@ -102,7 +78,7 @@ static int framebuffer_reshape(int want_shadow);
 static void pointer_draw(void);
 static void pointer_undraw(void);
 
-static const struct console_font *pick_face(uint w) {
+const struct console_font *framebuffer_face(uint w) {
   uint i;
 
   for (i = 0; i + 1 < console_font_count; i++)
@@ -180,7 +156,7 @@ static void fb_present(void) {
 static struct fnu_framebuffer fbinfo;
 static int fbinfo_ready;
 
-static struct fnu_framebuffer *fbmode(void) {
+struct fnu_framebuffer *fbmode(void) {
   const struct fnu_bootinfo *bi;
 
   if (!fbinfo_ready) {
@@ -200,12 +176,6 @@ uint64_t framebuffer_phys(void) {
       info->pitch < info->width * ((info->bpp + 7) / 8))
     return 0;
   return info->base;
-}
-
-uint64_t framebuffer_vram(void) {
-  if ((dispi_read(VBE_DISPI_INDEX_ID) & 0xfff0) == 0xb0c0)
-    return (uint64_t)dispi_read(VBE_DISPI_INDEX_VIDEO_MEMORY_64K) * 65536;
-  return vesa_video_memory_known();
 }
 
 uint64_t framebuffer_size(void) {
@@ -250,8 +220,6 @@ uint framebuffer_height(void) { return height; }
 uint framebuffer_columns(void) { return columns; }
 
 uint framebuffer_rows(void) { return rows; }
-
-int framebuffer_has_dispi(void) { return dispi_detected; }
 
 uint framebuffer_mode_source_code(void) {
   const struct fnu_bootinfo *bi = bootinfo();
@@ -345,7 +313,7 @@ static void geometry(uint w, uint h, uint p, uint bpp) {
   pitch = p;
   bytes_per_pixel = (bpp + 7) / 8;
   build_direct_palette();
-  face = pick_face(width);
+  face = framebuffer_face(width);
   font = face->data;
   font_stride = face->stride;
   cell_width = face->width;
@@ -367,7 +335,7 @@ void framebuffer_init(void) {
   canvas = (uchar *)pixels;
   on_gpu = 0;
 
-  dispi_detected = (dispi_read(VBE_DISPI_INDEX_ID) & 0xfff0) == 0xb0c0;
+  display_probe();
   if (framebuffer_reshape(1) < 0) {
     pixels = 0;
     canvas = 0;
@@ -387,7 +355,7 @@ void framebuffer_init_gpu(void *fb_mem, uint w, uint h, uint p) {
   geometry(w, h, p, 32);
   initialization_error = 0;
   on_gpu = 1;
-  dispi_detected = 0;
+  display_use_gpu();
   if (framebuffer_reshape(0) < 0) {
     pixels = 0;
     canvas = 0;
@@ -520,6 +488,17 @@ void framebuffer_draw_cell(int cell_index, vtcell_t cell) {
   col = (uint)cell_index % columns;
   framebuffer_draw_row_span(row, &one - col, col, col + 1);
   fb_present();
+}
+
+int framebuffer_rows_write(uint w, uint first, uint count, const void *data) {
+  if (!canvas || bytes_per_pixel != 4 || width != w || first >= height || count > height - first)
+    return FNU_ERR_INVALID;
+  for (uint row = 0; row < count; row++)
+    memmove(canvas + (uint64_t)(first + row) * pitch,
+            (const uchar *)data + (uint64_t)row * w * 4, w * 4);
+  mark_dirty(first, first + count, 0, w * 4);
+  fb_present();
+  return 0;
 }
 
 void framebuffer_redraw_cells(const vtcell_t *cells, int count) {
@@ -750,365 +729,6 @@ void framebuffer_scroll_lines(int n, vtcell_t fill_cell) {
 
 void framebuffer_scroll_up(void) { framebuffer_scroll_lines(1, ' ' | 0x0700); }
 
-static int vesa_mode_now = -1;
-
-static int display_set_vesa_mode(uint w, uint h) {
-  struct vesa_modeinfo mi;
-  uint ow = width, oh = height, op = pitch, obpp = bytes_per_pixel * 8;
-  uint32_t obase;
-  uint64_t need;
-
-  if (!vesa_available())
-    return -1;
-  obase = fbmode()->base;
-  if (vesa_set_mode(w, h, &mi) < 0)
-    return -1;
-  if (mi.phys_base == 0 || mi.pitch < mi.width * (mi.bpp / 8)) {
-    vesa_set_mode(ow, oh, &mi);
-    return -1;
-  }
-
-  fbmode()->base = mi.phys_base;
-  fbmode()->width = mi.width;
-  fbmode()->height = mi.height;
-  fbmode()->pitch = mi.pitch;
-  fbmode()->bpp = mi.bpp;
-  fbmode()->red_pos = mi.red_pos;
-  fbmode()->red_size = mi.red_size;
-  fbmode()->green_pos = mi.green_pos;
-  fbmode()->green_size = mi.green_size;
-  fbmode()->blue_pos = mi.blue_pos;
-  fbmode()->blue_size = mi.blue_size;
-  need = (uint64_t)mi.pitch * mi.height;
-  if (vesa_video_memory() > need)
-    need = vesa_video_memory();
-  pixels = (volatile uchar *)framebuffer_remap(mi.phys_base, need);
-  if (pixels == 0) {
-    fbmode()->base = obase;
-    fbmode()->width = ow;
-    fbmode()->height = oh;
-    fbmode()->pitch = op;
-    fbmode()->bpp = obpp;
-    vesa_set_mode(ow, oh, &mi);
-    pixels = (volatile uchar *)framebuffer_remap(obase, (uint64_t)op * oh);
-    return -1;
-  }
-
-  geometry(mi.width, mi.height, mi.pitch, mi.bpp);
-  if (framebuffer_reshape(1) < 0) {
-    geometry(ow, oh, op, obpp);
-    vesa_set_mode(ow, oh, &mi);
-    framebuffer_reshape(1);
-    return -1;
-  }
-  memset(canvas, 0, (uint64_t)pitch * height);
-  dirty_reset();
-  mark_dirty(0, height, 0, pitch);
-  fb_present();
-  console_switch_to_gpu();
-  vesa_mode_now = mi.mode;
-  return 0;
-}
-
-// screen back after S3?
-int display_back_after_s3(void) {
-  return virtio_gpu_available() || dispi_detected || pixels == 0 || display_resume_bios();
-}
-
-// for the VIDEO line
-const char *display_resume_how(void) {
-  if (virtio_gpu_available())
-    return "by the virtio device";
-  if (dispi_detected)
-    return "by its own registers";
-  if (display_resume_bios())
-    return realmode_available() ? "by the video bios in real mode" : "by the video bios in x86emu";
-  return "dark, no video bios to post";
-}
-
-// SLEEP
-// bios POST or not? under UEFI only the rom the loader kept works
-int display_resume_bios(void) {
-  if (virtio_gpu_available())
-    return 0;
-  if (!realmode_available())
-    return !dispi_detected && pixels != 0 && x86bios_has_rom();
-  return pixels == 0 || (!dispi_detected && vesa_available());
-}
-
-// the bios's record of the adapter, for a resume without POST
-void display_suspend(void) {
-  if (display_resume_bios() && pixels != 0 && vesa_available() && vesa_state_save() < 0)
-    printf("display: the video bios keeps no state to come back to\n");
-}
-
-static int fits(uint16_t mode __unused, uint w, uint h, uint bpp, void *arg) {
-  uint *best = arg;
-
-  if (w <= width && h <= height && bpp >= 24 && w * h > best[0] * best[1]) {
-    best[0] = w;
-    best[1] = h;
-  }
-  return 0;
-}
-
-// old mode, else the biggest the bios has
-static void resume_mode(void) {
-  struct vesa_modeinfo mi;
-  uint best[2] = {0, 0};
-
-  if (vesa_set_mode(width, height, &mi) == 0 && mi.phys_base == fbmode()->base &&
-      mi.pitch == pitch && mi.bpp == bytes_per_pixel * 8)
-    return;
-  if (display_set_vesa_mode(width, height) == 0) {
-    console_redraw();
-    return;
-  }
-  vesa_each_mode(fits, best);
-  if (best[0] != 0 && display_set_vesa_mode(best[0], best[1]) == 0)
-    console_redraw();
-  else
-    printf("display: the video bios has no mode for the console\n");
-}
-
-// POST again (x86emu), mode, saved state
-// after S4 under UEFI the GOP did it already
-void display_resume(int state, int posted) {
-  struct realregs r;
-  int bios = display_resume_bios() && (state == 3 || realmode_available());
-
-  if (virtio_gpu_available())
-    return;
-  if (bios && !posted) {
-    pm_trace_step(PMT_EMUPOST, 0);
-    if (x86bios_post() < 0) {
-      printf("display: the video bios could not be posted again, not calling it\n");
-      return;
-    }
-  }
-  if (pixels == 0) {
-    if (realmode_available()) {
-      memset(&r, 0, sizeof(r));
-      r.ax = 0x0003;
-      video_bios_int(&r);
-    }
-    console_redraw();
-    return;
-  }
-  if (dispi_detected) {
-    dispi_write(VBE_DISPI_INDEX_ENABLE, 0);
-    dispi_write(VBE_DISPI_INDEX_XRES, (uint16_t)width);
-    dispi_write(VBE_DISPI_INDEX_YRES, (uint16_t)height);
-    dispi_write(VBE_DISPI_INDEX_BPP, (uint16_t)(bytes_per_pixel * 8));
-    dispi_write(VBE_DISPI_INDEX_VIRT_WIDTH, (uint16_t)(pitch / bytes_per_pixel));
-    dispi_write(VBE_DISPI_INDEX_ENABLE, 0x01 | 0x40);
-    inb(0x3da);
-    outb(0x3c0, 0x20);
-  } else if (bios && vesa_available()) {
-    resume_mode();
-  }
-  if (bios) {
-    pm_trace_step(PMT_VBESTATE, 0);
-    vesa_state_restore();
-  }
-  dirty_reset();
-  mark_dirty(0, height, 0, pitch);
-  fb_present();
-}
-
-int display_set_resolution(uint w, uint h) {
-  uint ow = width, oh = height, op = pitch;
-  uint32_t new_pitch = w * 4;
-  uint64_t need = (uint64_t)new_pitch * h;
-  uint64_t vram;
-
-  if (virtio_gpu_available())
-    return virtio_gpu_set_resolution(w, h);
-  if (!pixels)
-    return -1;
-  if (w < 320 || h < 200 || w > 8192 || h > 8192 || (w % 8) != 0)
-    return -1;
-  if (!dispi_detected)
-    return display_set_vesa_mode(w, h);
-  vram = (uint64_t)dispi_read(VBE_DISPI_INDEX_VIDEO_MEMORY_64K) * 65536;
-  if (vram != 0 && need > vram)
-    return -1;
-
-  dispi_write(VBE_DISPI_INDEX_ENABLE, 0);
-  dispi_write(VBE_DISPI_INDEX_XRES, (uint16_t)w);
-  dispi_write(VBE_DISPI_INDEX_YRES, (uint16_t)h);
-  dispi_write(VBE_DISPI_INDEX_BPP, 32);
-  dispi_write(VBE_DISPI_INDEX_VIRT_WIDTH, (uint16_t)w);
-  dispi_write(VBE_DISPI_INDEX_ENABLE, 0x01 | 0x40);
-  if (dispi_read(VBE_DISPI_INDEX_XRES) != w ||
-      dispi_read(VBE_DISPI_INDEX_YRES) != h) {
-    dispi_write(VBE_DISPI_INDEX_XRES, (uint16_t)ow);
-    dispi_write(VBE_DISPI_INDEX_YRES, (uint16_t)oh);
-    dispi_write(VBE_DISPI_INDEX_ENABLE, 0x01 | 0x40);
-    return -1;
-  }
-
-  geometry(w, h, new_pitch, 32);
-  if (framebuffer_reshape(1) < 0) {
-    geometry(ow, oh, op, 32);
-    dispi_write(VBE_DISPI_INDEX_XRES, (uint16_t)ow);
-    dispi_write(VBE_DISPI_INDEX_YRES, (uint16_t)oh);
-    dispi_write(VBE_DISPI_INDEX_ENABLE, 0x01 | 0x40);
-    framebuffer_reshape(1);
-    return -1;
-  }
-  memset(canvas, 0, need);
-  dirty_reset();
-  mark_dirty(0, height, 0, pitch);
-  fb_present();
-  console_switch_to_gpu();
-  printf("VBE: resolution changed to %dx%d\n", w, h);
-  return 0;
-}
-
-int display_can_modeset(void) {
-  return virtio_gpu_available() ||
-         (pixels != 0 && (dispi_detected || realmode_available()));
-}
-
-#define ANYMODE_MAX 64
-static struct {
-  uint16_t w, h;
-} anymodes[ANYMODE_MAX];
-static int nanymodes;
-
-static int listed(void) {
-  return !virtio_gpu_available() && !dispi_detected && pixels != 0 &&
-         realmode_available() && vesa_available();
-}
-
-static int anymode_number(uint w, uint h) {
-  int i;
-
-  for (i = 0; i < nanymodes; i++)
-    if (anymodes[i].w == w && anymodes[i].h == h)
-      return FNU_M_VESA_BASE + i;
-  if (nanymodes == ANYMODE_MAX)
-    return -1;
-  anymodes[nanymodes].w = (uint16_t)w;
-  anymodes[nanymodes].h = (uint16_t)h;
-  return FNU_M_VESA_BASE + nanymodes++;
-}
-
-static void mode_fill(struct fnu_video_info *vi, int mode, uint w, uint h,
-                      uint bpp) {
-  const struct fnu_framebuffer *info = fbmode();
-  const struct console_font *f = pick_face(w);
-  uint cw, ch;
-
-  memset(vi, 0, sizeof(*vi));
-  vi->vi_mode = mode;
-  vi->vi_flags = FNU_V_INFO_COLOR | FNU_V_INFO_GRAPHICS | FNU_V_INFO_LINEAR |
-                 (listed() ? FNU_V_INFO_VESA : FNU_V_INFO_NONVGA);
-  vi->vi_width = (int)w;
-  vi->vi_height = (int)h;
-  vi->vi_cwidth = (int)f->width;
-  vi->vi_cheight = (int)f->height;
-  vi->vi_depth = (int)bpp;
-  vi->vi_planes = 1;
-  vi->vi_mem_model = FNU_V_INFO_MM_DIRECT;
-  vi->vi_pixel_size = (int)((bpp + 7) / 8);
-  cw = w;
-  ch = h;
-  display_get_resolution(&cw, &ch, 0);
-  if (cw == w && ch == h) {
-    vi->vi_buffer = framebuffer_phys();
-    vi->vi_buffer_size = (uint64_t)pitch * height;
-    vi->vi_pixel_fields[0] = info->red_pos;
-    vi->vi_pixel_fields[1] = info->green_pos;
-    vi->vi_pixel_fields[2] = info->blue_pos;
-    vi->vi_pixel_fsizes[0] = info->red_size;
-    vi->vi_pixel_fsizes[1] = info->green_size;
-    vi->vi_pixel_fsizes[2] = info->blue_size;
-  }
-}
-
-static int vesa_current_number(void) {
-  uint w, h, bpp;
-  int i;
-
-  if (vesa_mode_now >= 0)
-    return vesa_mode_now;
-  display_get_resolution(&w, &h, &bpp);
-  for (i = FNU_M_VESA_BASE; i <= FNU_M_VESA_MODE_MAX; i++) {
-    uint mw, mh, mbpp;
-
-    if (vesa_mode_lookup((uint16_t)i, &mw, &mh, &mbpp) == 0 && mw == w &&
-        mh == h && mbpp == bpp)
-      return vesa_mode_now = i;
-  }
-  return -1;
-}
-
-// FNU_FBGETMODE
-int display_mode_current(void) {
-  uint w, h;
-
-  if (listed())
-    return vesa_current_number();
-  display_get_resolution(&w, &h, 0);
-  return anymode_number(w, h);
-}
-
-// FNU_FBMODEINFO
-int display_mode_info(int mode, struct fnu_video_info *vi) {
-  uint w, h, bpp;
-
-  if (listed()) {
-    if (mode < FNU_M_VESA_BASE || mode > FNU_M_VESA_MODE_MAX ||
-        vesa_mode_lookup((uint16_t)mode, &w, &h, &bpp) < 0)
-      return -1;
-    mode_fill(vi, mode, w, h, bpp);
-    return 0;
-  }
-  display_mode_current();
-  if (mode < FNU_M_VESA_BASE || mode >= FNU_M_VESA_BASE + nanymodes)
-    return -1;
-  display_get_resolution(0, 0, &bpp);
-  mode_fill(vi, mode, anymodes[mode - FNU_M_VESA_BASE].w,
-            anymodes[mode - FNU_M_VESA_BASE].h, bpp);
-  return 0;
-}
-
-// FNU_FBFINDMODE
-int display_mode_find(uint w, uint h) {
-  uint cw, ch;
-  int i, best = -1;
-  uint bestbpp = 0;
-
-  if (listed()) {
-    for (i = FNU_M_VESA_BASE; i <= FNU_M_VESA_MODE_MAX; i++) {
-      uint mw, mh, mbpp;
-
-      if (vesa_mode_lookup((uint16_t)i, &mw, &mh, &mbpp) == 0 && mw == w &&
-          mh == h && mbpp > bestbpp) {
-        best = i;
-        bestbpp = mbpp;
-      }
-    }
-    return best;
-  }
-  display_get_resolution(&cw, &ch, 0);
-  if (!display_can_modeset() && (cw != w || ch != h))
-    return -1;
-  display_mode_current();
-  return anymode_number(w, h);
-}
-
-// FNU_FBSETMODE
-int display_mode_set(int mode) {
-  struct fnu_video_info vi;
-
-  if (display_mode_info(mode, &vi) < 0)
-    return -1;
-  return display_set_resolution((uint)vi.vi_width, (uint)vi.vi_height);
-}
-
 void display_get_resolution(uint *w, uint *h, uint *bpp) {
   if (virtio_gpu_available()) {
     if (w) *w = virtio_gpu_width();
@@ -1123,4 +743,42 @@ void display_get_resolution(uint *w, uint *h, uint *bpp) {
     if (h) *h = 25;
     if (bpp) *bpp = 4;
   }
+}
+
+
+uint framebuffer_pitch(void) { return pitch; }
+uint framebuffer_pixel_bytes(void) { return bytes_per_pixel; }
+
+void framebuffer_repaint(void) {
+  dirty_reset();
+  mark_dirty(0, height, 0, pitch);
+  fb_present();
+}
+
+/* A zero remap size keeps the active linear mapping. */
+int framebuffer_reconfigure(const struct fnu_framebuffer *next, uint64_t remap) {
+  struct fnu_framebuffer previous = *fbmode();
+  volatile uchar *old_pixels = pixels;
+  uint ow = width, oh = height, op = pitch, obpp = bytes_per_pixel * 8;
+
+  if (remap) {
+    pixels = framebuffer_remap(next->base, remap);
+    if (!pixels) {
+      pixels = old_pixels;
+      return -1;
+    }
+  }
+  *fbmode() = *next;
+  geometry(next->width, next->height, next->pitch, next->bpp);
+  if (framebuffer_reshape(1) < 0) {
+    *fbmode() = previous;
+    pixels = old_pixels;
+    geometry(ow, oh, op, obpp);
+    framebuffer_reshape(1);
+    return -1;
+  }
+  memset(canvas, 0, (uint64_t)pitch * height);
+  framebuffer_repaint();
+  console_switch_to_gpu();
+  return 0;
 }

@@ -30,9 +30,14 @@
  * OpenProninx: the kernel's own headers stand in for the system's, and the
  * assertions are the ones FreeBSD compiles out without INVARIANTS.
  */
+#ifdef _KERNEL
 #include "defs.h"
+#define UINT_MAX 0xffffffffu
+#else
+#include <limits.h>
+#include <string.h>
+#endif
 #define	teken_assert(x)		((void)0)
-#define	UINT_MAX		0xffffffffu
 
 /* The kernel has no snprintf or strcpy; these are what teken asks them for. */
 static int

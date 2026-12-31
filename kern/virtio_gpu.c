@@ -6,7 +6,7 @@
 #include "mmu.h"
 #include "pci.h"
 #include "mutex.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 // The control queue has one command in flight. Its DMA buffers share the
 // directly mapped queue page, since callers may use a virtually mapped stack.
@@ -28,6 +28,7 @@ struct gpu_control {
 _Static_assert(sizeof(struct gpu_control) <= PGSIZE / 2, "GPU control queue too large");
 
 struct vtgpu_softc {
+  gpu_transport_fn transport;
   struct device *dev;
   struct mutex lock;
   volatile struct virtio_pci_common_cfg *common;
@@ -61,6 +62,12 @@ static int virtio_gpu_exec(struct vtgpu_softc *sc, void *cmd, uint32_t cmd_sz,
   uint16_t avail_idx;
   int timeout;
 
+  if (sc->transport) {
+    mtx_enter(&sc->lock);
+    int rc = sc->transport(cmd, cmd_sz, resp, resp_sz);
+    mtx_leave(&sc->lock);
+    return rc;
+  }
   struct gpu_control *control = sc->control;
   if (cmd_sz > sizeof(control->command) || resp_sz > sizeof(control->response))
     return -1;
@@ -81,9 +88,9 @@ static int virtio_gpu_exec(struct vtgpu_softc *sc, void *cmd, uint32_t cmd_sz,
   sc->desc[1].next = 0;
   avail_idx = sc->avail->index;
   sc->avail->ring[avail_idx % VTGPU_QSIZE] = 0;
-  mb();
+  cpu_barrier();
   sc->avail->index = avail_idx + 1;
-  mb();
+  cpu_barrier();
   *sc->notify = 0;
   for (timeout = 100000; control->used.index == sc->last_used && --timeout > 0;)
     delay(10);
@@ -94,7 +101,7 @@ static int virtio_gpu_exec(struct vtgpu_softc *sc, void *cmd, uint32_t cmd_sz,
     printf("%s: command timeout\n", sc->dev->name);
     return -1;
   }
-  mb();
+  cpu_barrier();
   sc->last_used = control->used.index;
   memcpy(resp, &control->response, resp_sz);
   mtx_leave(&sc->lock);
@@ -160,9 +167,9 @@ static int gpu_device_up(struct vtgpu_softc *sc) {
   uint32_t f1;
 
   c->device_status = 0;
-  mb();
+  cpu_barrier();
   c->device_status = VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER;
-  mb();
+  cpu_barrier();
 
   c->device_feature_select = 1;
   f1 = c->device_feature;
@@ -171,10 +178,10 @@ static int gpu_device_up(struct vtgpu_softc *sc) {
   c->device_feature_select = 0;
   c->driver_feature_select = 0;
   c->driver_feature = 0;
-  mb();
+  cpu_barrier();
 
   c->device_status |= VIRTIO_STATUS_FEATURES_OK;
-  mb();
+  cpu_barrier();
   if (!(c->device_status & VIRTIO_STATUS_FEATURES_OK)) {
     printf("%s: FEATURES_OK rejected\n", sc->dev->name);
     return -1;
@@ -193,11 +200,11 @@ static int gpu_device_up(struct vtgpu_softc *sc) {
   c->queue_driver = V2P(sc->avail);
   c->queue_device = V2P(&sc->control->used);
   c->queue_enable = 1;
-  mb();
+  cpu_barrier();
   sc->notify = (volatile uint16_t *)(sc->notify_base +
                                      c->queue_notify_off * sc->notify_mult);
   c->device_status |= VIRTIO_STATUS_DRIVER_OK;
-  mb();
+  cpu_barrier();
   return 0;
 }
 
@@ -306,6 +313,23 @@ static int gpu_mode(struct vtgpu_softc *sc, uint w, uint h) {
   return 0;
 }
 
+int virtio_gpu_attach_transport(gpu_transport_fn fn) {
+  static struct vtgpu_softc gpu;
+  uint w, h;
+  if (console_gpu || !fn)
+    return -1;
+  gpu.transport = fn;
+  mtx_init(&gpu.lock, "gpu");
+  if (gpu_display_size(&gpu, &w, &h) || gpu_mode(&gpu, w, h))
+    return -1;
+  console_gpu = &gpu;
+  framebuffer_init_gpu(gpu.pixels, w, h, gpu.pitch);
+  console_switch_to_gpu();
+  virtio_gpu_flush_all();
+  printf("vtgpu: %ux%u, 32 bit\n", w, h);
+  return 0;
+}
+
 static int virtio_gpu_attach(struct device *dev) {
   struct pci_device *p = &dev->pci;
   struct vtgpu_softc *sc;
@@ -379,7 +403,7 @@ int virtio_gpu_set_resolution(uint w, uint h) {
   virtio_gpu_flush_all();
   framebuffer_init_gpu(sc->pixels, sc->width, sc->height, sc->pitch);
   console_switch_to_gpu();
-  printf("%s: resolution changed to %dx%d\n", sc->dev->name, sc->width,
+  printf("%s: resolution changed to %dx%d\n", sc->dev ? sc->dev->name : "vtgpu", sc->width,
           sc->height);
   return 0;
 }

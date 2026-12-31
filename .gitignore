@@ -7,7 +7,6 @@ obj/
 *.sym
 *.bin
 *.img
-kern/vectors.S
 
 # Generated boot and kernel blobs
 bootblock

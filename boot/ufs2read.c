@@ -227,3 +227,11 @@ int ufs2rd_lookup(struct ufs2rd *u, const char *path, uint32 *ino, uint64 *size)
   *size = rd64(dp + DI_SIZE);
   return 0;
 }
+
+int ufs2rd_mode(struct ufs2rd *u, uint32 ino, uint16 *mode) {
+  uint8 dp[DINODE];
+  if (dinode(u, ino, dp) < 0)
+    return -1;
+  *mode = rd16(dp + DI_MODE) & 07777;
+  return 0;
+}

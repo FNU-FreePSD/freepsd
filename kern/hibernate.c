@@ -1,4 +1,5 @@
 // HIBERNATE
+#ifndef FNU_NO_HIBERNATE
 #include "blockdev.h"
 #include "buf.h"
 #include "defs.h"
@@ -6,9 +7,11 @@
 #include "hibernate.h"
 #include "inc/bootinfo.h"
 #include "kclock.h"
-#include "acpi/acpi.h"
+#include "platform.h"
 #include "memlayout.h"
 #include "mmu.h"
+#include "boot_vm.h"
+#include <machine/cpu.h>
 #include "param.h"
 #include "proc.h"
 #include "sleeplock.h"
@@ -38,8 +41,6 @@
 #define SIG_VERSION 6
 #define CHUNK_EMPTY 0x1 // no page of it is saved
 #define SECT 512
-#define GB (1ULL << 30)
-#define MB2 (1ULL << 21)
 #define SPOOL_ROW (PGSIZE / sizeof(uint64_t))
 #define SPOOL_SLACK 256 // pages: the records' own words
 
@@ -54,7 +55,7 @@ _Static_assert(sizeof(struct hib_sig) <= HIB_SIG_BYTES, "hib_sig");
 static const char sig_magic[8] = {'F', 'N', 'U', 'H', 'I', 'B', 'E', 'R'};
 
 extern char data[];
-void hib_switch(uint64_t pml4, uint64_t stack, void (*fn)(void *), void *arg)
+void hib_switch(uint64_t root, uint64_t stack, void (*fn)(void *), void *arg)
     __attribute__((noreturn));
 void hib_resume_jump(void) __attribute__((noreturn));
 
@@ -156,7 +157,7 @@ int hibernate_prepare(void) {
   }
   hib.pages = ram_end() / PGSIZE;
   if (hib.pages > BOUNCE * 8 ||
-      (hib.pages + GB / PGSIZE - 1) / (GB / PGSIZE) > PT_PAGES - 4) {
+      hat_resume_pages(hib.pages) > PT_PAGES) {
     printf("hibernate: more memory than the piglet can map\n");
     return -1;
   }
@@ -477,7 +478,7 @@ int hibernate_write(void) {
       printf("hibernate: %u%% written\n", said);
     }
   }
-  s->asleep_wall = acpi_pm_trace_on() ? time_second() : 0;
+  s->asleep_wall = platform_pm_trace() ? time_second() : 0;
   s->crc = sig_sum(s);
   if (write_from(s->chunktable_offset, hib.pv + PG_CHUNKS, HIB_CHUNKTABLE, max) < 0 ||
       blockdev_flush(hib.dev) < 0 ||
@@ -546,31 +547,9 @@ struct unpack {
   uint64_t nchunks;
 };
 
-static uint64_t resume_pt(uint64_t piglet, uint64_t pages) {
-  uchar *pt = P2V(piglet + PG_PT);
-  uint64_t *pml4 = (uint64_t *)pt, *lo = (uint64_t *)(pt + PGSIZE),
-           *hi = (uint64_t *)(pt + 2 * PGSIZE), *pdk = (uint64_t *)(pt + 3 * PGSIZE);
-  uint64_t base = piglet + PG_PT, gbs = (pages * PGSIZE + GB - 1) / GB, g, i;
-
-  memset(pt, 0, (4 + gbs) * PGSIZE);
-  pml4[0] = (base + PGSIZE) | PTE_P | PTE_W;
-  pml4[511] = (base + 2 * PGSIZE) | PTE_P | PTE_W;
-  hi[510] = (base + 3 * PGSIZE) | PTE_P | PTE_W;
-  for (i = 0; i < 512; i++)
-    pdk[i] = (i * MB2) | PTE_P | PTE_W | PTE_PS;
-  for (g = 0; g < gbs; g++) {
-    uint64_t *pd = (uint64_t *)(pt + (4 + g) * PGSIZE);
-
-    lo[g] = (base + (4 + g) * PGSIZE) | PTE_P | PTE_W;
-    for (i = 0; i < 512; i++)
-      pd[i] = (g * GB + i * MB2) | PTE_P | PTE_W | PTE_PS;
-  }
-  return base;
-}
-
 static void stop(void) {
   for (;;)
-    __asm __volatile("cli; hlt");
+    cpu_halt();
 }
 
 static void unpack_chunk(uint64_t piglet, const struct hib_chunk *c) {
@@ -593,7 +572,7 @@ static void unpack_chunk(uint64_t piglet, const struct hib_chunk *c) {
     if (dest >= piglet && dest < piglet + HIB_PIGLET)
       out = pv + PG_SKIP;
     else
-      out = (uchar *)(dest < GB ? KERNBASE + dest : dest);
+      out = hat_resume_addr(dest);
     // lz4 scribbles ahead and fixes it later
     // unpack aside or we eat our own code. хуй знает почему так
     if ((rec & REC_TYPE) == REC_RAW && (uint64_t)(end - p) >= PGSIZE) {
@@ -770,7 +749,7 @@ void hibernate_resume(uint dev) {
   pages = ram_end() / PGSIZE;
   pig_pages = PGROUNDUP(total + HIB_CHUNK) / PGSIZE;
   if (pages > BOUNCE * 8 ||
-      (pages + GB / PGSIZE - 1) / (GB / PGSIZE) > PT_PAGES - 4 ||
+      hat_resume_pages(pages) > PT_PAGES ||
       find_pig(c, disk.nchunks, pages, pig_pages, &pig) < 0) {
     printf("hibernate: no room to read the image into\n");
     return;
@@ -810,7 +789,8 @@ void hibernate_resume(uint dev) {
   u->image = image_end - total;
   u->nchunks = disk.nchunks;
   spinlock_enter();
-  lapic_suspend();
-  hib_switch(resume_pt(piglet, pages), piglet + PG_STACK + 8 * PGSIZE - 16, unpack,
+  platform_suspend_timer();
+  hib_switch(hat_resume_setup(piglet + PG_PT, pages), piglet + PG_STACK + 8 * PGSIZE - 16, unpack,
              (void *)(piglet + PG_UNPACK));
 }
+#endif

@@ -79,9 +79,6 @@ static fstype_t fstypes[] = {
 #ifdef MAKEFS_HAMMER2
 	ENTRY(hammer2),
 #endif
-#ifdef MAKEFS_EXFAT
-	ENTRY(exfat),
-#endif
 #ifdef HAVE_ZFS
 	ENTRY(zfs),
 #endif

@@ -96,6 +96,7 @@ static void put(struct wsmouse_softc *sc, uint32 type, int32_t value,
 }
 
 void wsmouse_input(int unit, int dx, int dy, int dz, uint32 buttons) {
+  console_graphics_mouse(dx, dy, dz, buttons);
   struct wsmouse_softc *sc;
   struct fnu_timespec now;
   uint32 changed;

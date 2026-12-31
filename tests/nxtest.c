@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <setjmp.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static sigjmp_buf back;
@@ -14,7 +15,7 @@ static void caught(int sig) {
   siglongjmp(back, 1);
 }
 
-static const unsigned char ret_only[] = {0xc3};
+#include <nx_mach.h>
 
 static void check(int ok, const char *what) {
   printf("nxtest: %-34s %s\n", what, ok ? "ok" : "FAILED");
@@ -52,20 +53,27 @@ int main(void) {
   memcpy(heap, ret_only, sizeof(ret_only));
   check(refuses(heap), "the heap does not execute");
 
-  page = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  page = mmap(0, getpagesize(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
   if (page == MAP_FAILED)
     return 1;
   memcpy(page, ret_only, sizeof(ret_only));
   check(refuses(page), "a mapping without PROT_EXEC does not");
-  munmap(page, 4096);
+  pid_t child = fork();
+  if (child == 0)
+    _exit(refuses(page) ? 0 : 1);
+  int status;
+  check(child > 0 && waitpid(child, &status, 0) == child &&
+            WIFEXITED(status) && WEXITSTATUS(status) == 0,
+        "fork preserves non-executable pages");
+  munmap(page, getpagesize());
 
-  page = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+  page = mmap(0, getpagesize(), PROT_READ | PROT_WRITE | PROT_EXEC,
               MAP_PRIVATE | MAP_ANON, -1, 0);
   if (page == MAP_FAILED)
     return 1;
   memcpy(page, ret_only, sizeof(ret_only));
   check(!refuses(page), "a mapping with PROT_EXEC does");
-  munmap(page, 4096);
+  munmap(page, getpagesize());
 
   printf(bad == 0 ? "nxtest: ok\n" : "nxtest: %d failed\n", bad);
   return bad != 0;

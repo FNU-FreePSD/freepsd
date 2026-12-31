@@ -9,6 +9,7 @@
 #include <fnu/sys.h>
 #include <util.h>
 #include "inc/product.h"
+#include <abi/param.h>
 #include "inc/bootart.h"
 
 static void padzero(char *s) {
@@ -410,7 +411,7 @@ int main(void) {
   field("Kernel", FNU_PRODUCT_VERSION);
   get_shell(tmp, sizeof(tmp));
   field("Shell", tmp);
-  field("Arch", "x86_64 (amd64)");
+  field("Arch", FNU_ARCH_NAME " (" FNU_MACHINE ")");
 
   if (have_hw) {
     tidy_brand(hw.cpu_brand[0] ? hw.cpu_brand : hw.cpu_vendor, buf,

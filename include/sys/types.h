@@ -3,10 +3,7 @@
 
 #include "inc/types.h"
 #include <machine/_types.h>
-
-#define LITTLE_ENDIAN 1234
-#define BIG_ENDIAN 4321
-#define BYTE_ORDER LITTLE_ENDIAN
+#include <machine/endian.h>
 
 typedef unsigned char u_char;
 typedef unsigned short u_short;

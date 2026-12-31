@@ -9,7 +9,8 @@
 #include "param.h"
 #include "proc.h"
 #include "mutex.h"
-#include "x86.h"
+#include <machine/cpu.h>
+#include <machine/entropy.h>
 
 #define CHACHA_ROUNDS 20
 #define REKEY_BYTES (1024 * 1024)
@@ -61,52 +62,17 @@ static void chacha_block(const uint32_t in[16], uchar out[64]) {
   }
 }
 
-static int have_rdseed(void) {
-  uint32_t a, b, c, d;
-
-  cpuid_count(0, 0, &a, &b, &c, &d);
-  if (a < 7)
-    return 0;
-  cpuid_count(7, 0, &a, &b, &c, &d);
-  return (b & (1u << 18)) != 0;
-}
-
-static int have_rdrand(void) {
-  uint32_t a, b, c, d;
-
-  cpuid_count(1, 0, &a, &b, &c, &d);
-  return (c & (1u << 30)) != 0;
-}
-
-static int cpu_random(uint64_t *out, int seed) {
-  unsigned char ok = 0;
-  uint64_t value = 0;
-  int i;
-
-  for (i = 0; i < 10; i++) {
-    if (seed)
-      __asm __volatile("rdseed %0; setc %1" : "=r"(value), "=qm"(ok));
-    else
-      __asm __volatile("rdrand %0; setc %1" : "=r"(value), "=qm"(ok));
-    if (ok) {
-      *out = value;
-      return 0;
-    }
-  }
-  return -1;
-}
-
 static uint64_t jitter(void) {
   uint64_t acc = 0;
   int i, k;
 
   for (i = 0; i < 64; i++) {
     volatile int spin = 0;
-    uint64_t before = rdtsc();
+    uint64_t before = cpu_counter();
 
     for (k = 0; k < (int)(before & 0x3f) + 8; k++)
       spin++;
-    acc = (acc << 1) | ((rdtsc() - before) & 1);
+    acc = (acc << 1) | ((cpu_counter() - before) & 1);
   }
   return acc;
 }
@@ -116,11 +82,11 @@ static void rekey(const uint64_t *extra, int nextra) {
   static const char sigma[17] = "expand 32-byte k";
   uchar key[64];
   uint64_t word;
-  int i, seed = have_rdseed(), rand = have_rdrand();
+  unsigned sources = cpu_entropy_sources();
+  int i;
 
   for (i = 0; i < 8; i++) {
-    if ((seed && cpu_random(&word, 1) == 0) ||
-        (rand && cpu_random(&word, 0) == 0))
+    if (cpu_entropy_word(sources, &word))
       rnd.hardware = 1;
     else
       word = jitter();
@@ -147,7 +113,7 @@ static void rekey(const uint64_t *extra, int nextra) {
                        ((uint32_t)key[i * 4 + 2] << 16) |
                        ((uint32_t)key[i * 4 + 3] << 24);
   rnd.state[12] = 0;
-  rnd.state[13] = (uint32_t)rdtsc();
+  rnd.state[13] = (uint32_t)cpu_counter();
   rnd.state[14] = (uint32_t)key[40] | ((uint32_t)key[41] << 8);
   rnd.state[15] = (uint32_t)key[44] | ((uint32_t)key[45] << 8);
   rnd.have = 0;

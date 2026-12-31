@@ -193,6 +193,8 @@ struct virtio_pci_common_cfg {
   uint16_t queue_reset;
 } __packed;
 
+typedef int (*gpu_transport_fn)(void *, uint, void *, uint);
+int virtio_gpu_attach_transport(gpu_transport_fn);
 int virtio_gpu_driver_init(void);
 int virtio_gpu_available(void);
 void *virtio_gpu_framebuffer(void);

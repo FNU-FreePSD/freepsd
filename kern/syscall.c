@@ -5,7 +5,7 @@
 #include "mmu.h"
 #include "proc.h"
 
-// INT T_SYSCALL
+#include <machine/frame.h>
 
 int sys_exit(struct proc *, const register_t *, register_t *);
 int sys_fork(struct proc *, const register_t *, register_t *);
@@ -128,7 +128,9 @@ static int (*syscalls[])(struct proc *, const register_t *, register_t *) = {
     [SYS_halt]         = sys_halt,
     [SYS_reboot]       = sys_reboot,
     [SYS_poweroff]     = sys_poweroff,
+#ifndef FNU_NO_PTRACE
     [SYS_ptrace]       = sys_ptrace,
+#endif
     [SYS_sigact]       = sys_sigact,
     [SYS_sigmask]      = sys_sigmask,
     [SYS_sigraised]    = sys_sigraised,
@@ -193,12 +195,16 @@ static int (*syscalls[])(struct proc *, const register_t *, register_t *) = {
     [SYS_sockopt_get]  = sys_sockopt_get,
     [SYS_info]         = sys_info,
     [SYS_procinfo]     = sys_procinfo,
+#ifndef FNU_NO_HWINFO
     [SYS_hwinfo]       = sys_hwinfo,
     [SYS_diskinfo]     = sys_diskinfo,
+#endif
+#ifndef FNU_NO_INET
     [SYS_netinfo]      = sys_netinfo,
     [SYS_netconfig6]   = sys_netconfig6,
     [SYS_nettable]     = sys_nettable,
     [SYS_netconfig]    = sys_netconfig,
+#endif
     [SYS_rtctime]      = sys_rtctime,
     [SYS_gettime]      = sys_gettime,
     [SYS_random]       = sys_random,
@@ -218,7 +224,7 @@ void syscall(void) {
   register_t rval[2], args[6];
   int error;
 
-  num = tf->rax;
+  num = frame_callno(tf);
   p->sig_callno = num;
   p->sig_restart = 0;
   rval[0] = 0;
@@ -228,28 +234,13 @@ void syscall(void) {
       pledge_fail(p, (int)num);
       error = FNU_ERR_NOTPERMITTED;
     } else {
-      args[0] = (register_t)tf->rdi;
-      args[1] = (register_t)tf->rsi;
-      args[2] = (register_t)tf->rdx;
-      args[3] = (register_t)tf->rcx;
-      args[4] = (register_t)tf->r8;
-      args[5] = (register_t)tf->r9;
+      frame_args(tf, args);
       error = syscalls[num](p, args, rval);
     }
   } else {
     printf("%d %s: unknown sys call %ld\n", p->p_p->pid, p->p_p->name, (long)num);
     error = FNU_ERR_NOCALL;
   }
-  switch (error) {
-  case 0:
-    tf->rax = (uint64_t)rval[0];
-    tf->rflags &= ~FL_CF;
-    break;
-  case CALL_JUSTRETURN:
-    break;
-  default:
-    tf->rax = (uint64_t)error;
-    tf->rflags |= FL_CF;
-    break;
-  }
+  if (error != CALL_JUSTRETURN)
+    frame_result(tf, rval[0], error);
 }

@@ -9,7 +9,6 @@
 #include "proc.h"
 #include "malloc.h"
 #include "mutex.h"
-#include "x86.h"
 
 struct ahci_softc;
 

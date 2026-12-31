@@ -1,5 +1,6 @@
 // EXEC
 #include <stdio.h>
+#include <sys/param.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -13,7 +14,7 @@
 
 #define SELF "/usr/tests/exectest"
 #define COPY "/exectest.copy"
-#define PAGE 4096
+#define PAGE PAGE_SIZE
 
 static int bad;
 
@@ -45,7 +46,7 @@ static int run(const char *path, const char *mode) {
 
   if (pid == 0) {
     execl(path, path, mode, (char *)0);
-    _exit(errno == ETXTBSY ? 100 : 101);
+    _exit(errno == ETXTBSY ? 100 : errno == ENOEXEC ? 101 : 102);
   }
   if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
     return -1;
@@ -129,6 +130,21 @@ static void own_file(void) {
   check(run(SELF, "pristine") == 0, "another run sees its data unchanged");
 }
 
+static void reject_header(off_t offset, const void *value, size_t size, const char *what) {
+  int fd;
+
+  if (copy_self(&fd) < 0) {
+    check(0, "the program copies");
+    return;
+  }
+  int changed = pwrite(fd, value, size, offset) == (ssize_t)size;
+  close(fd);
+  check(changed && run(COPY, "pristine") == 101, what);
+  unlink(COPY);
+}
+
+#include <exec_mach.h>
+
 static void poke(void) {
   uintptr_t at = (uintptr_t)marker;
   int status;
@@ -144,11 +160,22 @@ static void poke(void) {
     check(0, "a traced child stops at exec");
     return;
   }
+  struct fnu_regs regs;
+  struct fnu_fpregs fp;
+  struct fnu_dbregs db;
+  check(ptrace(PT_GETREGS, pid, (uintptr_t)&regs, 0) == 0 &&
+            ptrace(PT_SETREGS, pid, (uintptr_t)&regs, 0) == 0,
+        "round trip general registers");
+  check(ptrace(PT_GETFPREGS, pid, (uintptr_t)&fp, 0) == 0 &&
+            ptrace(PT_SETFPREGS, pid, (uintptr_t)&fp, 0) == 0,
+        "round trip floating-point registers");
+  check(ptrace(PT_GETDBREGS, pid, (uintptr_t)&db, 0) == 0 &&
+            ptrace(PT_SETDBREGS, pid, (uintptr_t)&db, 0) == 0,
+        "round trip debug registers");
   errno = 0;
   word = ptrace(PT_READ_I, pid, at, 0);
   check(errno == 0, "the debugger reads the text");
-  // mov $0x77, %eax; ret
-  word = (word & ~(int64_t)0xffffffffffff) | 0xc300000077b8;
+  word = patch_marker(word);
   check(ptrace(PT_WRITE_I, pid, at, word) == 0, "and writes into it");
   ptrace(PT_CONTINUE, pid, (uintptr_t)1, 0);
   check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
@@ -159,53 +186,6 @@ static void poke(void) {
 }
 
 // the kernel must refuse these, not take them to iretq
-static uint64_t bad_rip, bad_cs;
-
-static void forge(int sig, siginfo_t *si, void *ctx) {
-  struct fnu_sigcontext *sc = ctx;
-
-  (void)sig;
-  (void)si;
-  if (bad_rip != 0)
-    sc->rip = bad_rip;
-  if (bad_cs != 0)
-    sc->cs = (uint16_t)bad_cs;
-}
-
-static int forged_return(uint64_t rip, uint64_t cs) {
-  struct sigaction sa;
-  int status;
-  pid_t pid = fork();
-
-  if (pid == 0) {
-    bad_rip = rip;
-    bad_cs = cs;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = forge;
-    sa.sa_flags = SA_SIGINFO;
-    sigaction(SIGUSR1, &sa, 0);
-    raise(SIGUSR1);
-    _exit(0);
-  }
-  if (pid < 0 || waitpid(pid, &status, 0) != pid)
-    return 0;
-  return WIFSIGNALED(status);
-}
-
-static void bad_entry(void) {
-  uint64_t entry = 0x8000000000000000ull;
-  int fd;
-
-  if (copy_self(&fd) < 0) {
-    check(0, "the program copies");
-    return;
-  }
-  check(pwrite(fd, &entry, sizeof(entry), 24) == sizeof(entry), "its entry made non-canonical");
-  close(fd);
-  check(run(COPY, "pristine") == 101, "and it is not run");
-  unlink(COPY);
-}
-
 int main(int argc, char **argv) {
   int fd = -1, ret;
 
@@ -242,9 +222,8 @@ int main(int argc, char **argv) {
 
   own_file();
   poke();
-  bad_entry();
-  check(forged_return(0x8000000000000000ull, 0), "a non-canonical rip from a handler kills");
-  check(forged_return(0, 0x0b), "a kernel cs from a handler kills");
+  check_image_headers();
+  check_signal_return();
 
   printf(bad == 0 ? "exectest: ok\n" : "exectest: %d failed\n", bad);
   return bad != 0;

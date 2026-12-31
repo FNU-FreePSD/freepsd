@@ -135,6 +135,7 @@ exp(double x)	/* default IEEE double exp */
 	} 
 	else if(hx < 0x3e300000)  {	/* when |x|<2**-28 */
 	    if(huge+x>one) return one+x;/* trigger inexact */
+	    k = 0;
 	}
 	else k = 0;
 

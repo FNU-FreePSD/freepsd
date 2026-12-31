@@ -3,7 +3,6 @@
 #include "param.h"
 #include "proc.h"
 #include "mutex.h"
-#include "x86.h"
 #include "inc/abi.h"
 #include "inc/stat.h"
 

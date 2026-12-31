@@ -92,12 +92,9 @@ struct thread {
 static struct thread threads[NTHREAD];
 static long counter;
 
-static struct thread *current(void) {
-  struct thread *t;
+#include <abi/tls.h>
 
-  __asm __volatile("movq %%fs:0, %0" : "=r"(t));
-  return t;
-}
+static inline struct thread *current(void) { return fnu_thread_self(); }
 
 static void worker(void *arg) {
   struct thread *t = arg;
@@ -291,7 +288,7 @@ void fnu_main(void) {
   say("\n");
   check(counter == (long)NTHREAD * ROUNDS && total == counter,
         "eight threads count under one futex lock");
-  check(tls, "each finds its own block at %fs");
+  check(tls, "each finds its own thread block");
   check(distinct && tids[0] > 0 && fnu_thread_id() > 0 &&
             fnu_thread_id() != tids[0],
         "thread ids are their own");

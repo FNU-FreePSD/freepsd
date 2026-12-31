@@ -1,5 +1,7 @@
 // FNUMAN
 #include <stdio.h>
+#include <abi/param.h>
+#include <abi_manual.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -56,13 +58,13 @@ static const struct man_entry man_db[] = {
     "openproninx",
     "proninx, kernel",
     "Concepts",
-    "Native x86-64 operating system kernel",
+    "Native " FNU_ARCH_NAME " operating system kernel",
     "man openproninx",
-    "OpenProninx is a native 64-bit x86-64 operating system kernel under active development.\n"
+    "OpenProninx is a native " FNU_ARCH_NAME " operating system kernel under active development.\n"
     "It features a modular driver framework, PCI auto-probing, VirtIO-GPU\n"
     "accelerated framebuffer, Intel E1000 and VirtIO-Net networking via lwIP,\n"
     "SMP multi-core support, ACPI power management, and UFS2 filesystem support.\n\n"
-    "The kernel provides the System Call ABI (int $0x30) upon which FNU runs.",
+    "The kernel provides the System Call ABI upon which FNU runs.",
     "fnu, abi, ufs2, vidcontrol"
   },
   {
@@ -71,11 +73,7 @@ static const struct man_entry man_db[] = {
     "Concepts",
     "OpenProninx Application Binary Interface specification",
     "man abi",
-    "OpenProninx uses a 64-bit system call convention via software interrupt 'int $0x30'.\n\n"
-    "Calling convention:\n"
-    "  * Syscall number: RAX\n"
-    "  * Arguments: RDI, RSI, RDX, RCX, R8, R9\n"
-    "  * Return value: RAX (-1 on error)\n\n"
+    FNU_ABI_MANUAL
     "ABI Tiers:\n"
     "  * Stable Core ABI: processes, files, BSD sockets, tty and framebuffer\n"
     "    ioctls, rtctime, mount and df.\n"
@@ -740,10 +738,11 @@ static const struct man_entry man_db[] = {
     0,
     "Administration",
     "Become another user",
-    "su [-l] [login]",
-    "su starts a shell as another user, root by default. -l gives a login\n"
-    "shell with that user's home and environment. It asks for the target's\n"
-    "password. Only wheel members can become root.",
+    "su [-l | -m] [login [argument ...]]",
+    "su starts a shell in the target user's home directory, root by default.\n"
+    "-l starts a login shell. -m keeps the caller's directory and environment.\n"
+    "Non-root callers switching accounts must supply the target's password.\n"
+    "Only wheel members can become root.",
     "doas, login, passwd"
   },
   {

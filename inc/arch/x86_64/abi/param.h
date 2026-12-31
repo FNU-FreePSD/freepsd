@@ -1,0 +1,10 @@
+#ifndef FREEPSD_ABI_PARAM_H
+#define FREEPSD_ABI_PARAM_H
+
+#define FNU_MACHINE "amd64"
+#define FNU_ARCH_NAME "x86_64"
+#define FNU_PAGE_SHIFT 12
+#define FNU_STACK_ALIGN 16
+#define FNU_STACK_HEADER_WORDS 4
+
+#endif

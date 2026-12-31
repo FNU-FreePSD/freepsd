@@ -1,5 +1,6 @@
 #include <sys/mman.h>
 #include <fenv.h>
+#include <fault_mach.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
@@ -63,22 +64,22 @@ int main(void) {
   ok("nothing mapped is SEGV_MAPERR at its address",
      got_sig == SIGSEGV && got_code == SEGV_MAPERR && got_addr == (void *)16);
 
-  page = mmap(0, 4096, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
+  page = mmap(0, getpagesize(), PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
   got_sig = 0;
   if (sigsetjmp(back, 1) == 0)
     *(volatile char *)page = 1;
   ok("a read-only page written is SEGV_ACCERR",
      got_sig == SIGSEGV && got_code == SEGV_ACCERR && got_addr == page);
-  munmap(page, 4096);
+  munmap(page, getpagesize());
 
   got_sig = 0;
   if (sigsetjmp(back, 1) == 0)
-    __asm volatile("ud2");
+    test_invalid_opcode();
   ok("an invalid opcode is SIGILL, ILL_PRVOPC", got_sig == SIGILL && got_code == ILL_PRVOPC);
 
   got_sig = 0;
   if (sigsetjmp(back, 1) == 0)
-    __asm volatile("int3");
+    test_breakpoint();
   ok("a breakpoint is TRAP_BRKPT", got_sig == SIGTRAP && got_code == TRAP_BRKPT);
 
   got_sig = 0;

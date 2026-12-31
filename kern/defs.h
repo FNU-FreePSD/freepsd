@@ -188,7 +188,7 @@ void contig_free(void *p);
 uint64_t contig_capacity(void);
 
 int map_sigcode(pte_t *pgdir, uintptr_t va, const char *code, uint len);
-int hat_memload(pte_t *pgdir, uintptr_t va, char *mem, pte_t perm);
+int hat_memload(pte_t *pgdir, uintptr_t va, char *mem, int prot);
 uint64_t hat_unload(pte_t *pgdir, uintptr_t va, size_t len);
 uint64_t hat_resident(pte_t *pgdir);
 int hat_range_empty(pte_t *pgdir, uintptr_t va, size_t len);
@@ -217,6 +217,10 @@ void proc_swap_thaw(struct proc *p);
 
 void memdevinit(void);
 void memdevattach(void);
+void console_graphics_release(int pid);
+int console_graphics_key(int code);
+void console_graphics_mouse(int dx, int dy, int wheel, uint buttons);
+int framebuffer_rows_write(uint width, uint first, uint count, const void *data);
 void console_flush(void);
 int cngets(char *buf, int size);
 void console_redraw(void);

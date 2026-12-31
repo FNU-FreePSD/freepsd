@@ -1,6 +1,11 @@
 # PRONINX, for bmake
 
+KERN_ARCH?=x86_64
+.if ${KERN_ARCH} != "x86_64"
+OBJDIR?=obj/${KERN_ARCH}
+.else
 OBJDIR?=obj
+.endif
 .OBJDIR: ${.CURDIR}
 
 # sys.mk sets these: never ?= or +=
@@ -10,7 +15,7 @@ AR=llvm-ar
 OBJCOPY=llvm-objcopy
 LDPE=lld-link
 OBJDUMP=llvm-objdump
-QEMU?=qemu-system-x86_64
+OBJCOPY_STRIP?=--strip-debug
 LLDB?=lldb
 QEMU_VIDEO_OPTS?=-device virtio-vga -display gtk,zoom-to-fit=off
 # bmake VBE_WIDTH=1600 VBE_HEIGHT=900
@@ -25,68 +30,58 @@ QEMU_SMP_OPTS?=-smp cpus=${CPUS},sockets=${CPUS}
 QEMU_NET_OPTS?=-netdev user,id=proninx-net0 -device e1000,netdev=proninx-net0
 
 
+ARCHROOT=kern/arch
+BOOT_ARCHDIR=boot/arch/${KERN_ARCH}
+USER_ARCHDIR=user/arch/${KERN_ARCH}
+TEST_ARCHDIR=tests/arch/${KERN_ARCH}
+USER_INCROOT=include
+ABI_INCROOT=inc
+USER_INCDIR=${USER_INCROOT}/arch/${KERN_ARCH}
+ABI_INCDIR=${ABI_INCROOT}/arch/${KERN_ARCH}
+ARCHDIR=${ARCHROOT}/${KERN_ARCH}
+.if !exists(${ARCHDIR}/arch.mk)
+.error Unsupported KERN_ARCH=${KERN_ARCH}
+.endif
+.include "${ARCHDIR}/arch.mk"
+
 # no host macros
-CFLAGS=-target x86_64-unknown-none-elf
-CFLAGS+=-fno-pic -static -fno-builtin -fno-strict-aliasing -MD -g
+CFLAGS=-target ${TARGET_TRIPLE} -I${ABI_INCDIR}
+CFLAGS+=-fno-pic -static -fno-builtin -fno-strict-aliasing -MD -MP -g
 CFLAGS+=-fno-asynchronous-unwind-tables -fno-unwind-tables
 CFLAGS+=-fno-omit-frame-pointer -O1 -std=c11 -Wall -Wextra
 CFLAGS+=-Wno-unknown-warning-option -Werror
 CFLAGS+=-fno-stack-protector -fno-pie
-NOFPU_CFLAGS=-mno-mmx -mno-sse -mno-sse2 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-sse4.2 -mfpmath=387
-BOOT_CFLAGS=${CFLAGS} ${NOFPU_CFLAGS} -m32 -ffreestanding -nostdinc -I. -Iboot -DVBE_FALLBACK_WIDTH=${VBE_FALLBACK_WIDTH} -DVBE_FALLBACK_HEIGHT=${VBE_FALLBACK_HEIGHT} ${VBE_FORCE}
-KERN_CFLAGS=${CFLAGS} ${NOFPU_CFLAGS} -mno-red-zone -m64 -mcmodel=kernel -nostdinc -I. -D_KERNEL -Wframe-larger-than=2047
-LIB_CFLAGS=${CFLAGS} ${NOFPU_CFLAGS} -m64 -nostdinc -I.
-USER_CFLAGS=${CFLAGS} -m64 -nostdinc -Iinclude -I.
+KERN_CFLAGS=${CFLAGS} ${KERN_ARCH_CFLAGS} -I${ARCHDIR} -nostdinc -I. -D_KERNEL -Wframe-larger-than=2047
+.if defined(PLATFORM_BUILD)
+.include "${PLATFORM_BUILD}"
+.else
+LIB_CFLAGS=${CFLAGS} ${LIB_ARCH_CFLAGS} -nostdinc -I.
+USER_CFLAGS=${CFLAGS} ${USER_ARCH_CFLAGS} -nostdinc -I${USER_INCDIR} -I${USER_INCROOT} -I${USER_ARCHDIR} -I.
 LIBC_CFLAGS=-Ilib/libc/include -Ilib/libc/gdtoa -Ilib/libc/arch \
 	-include lib/libc/include/namespace.h -DFLOATING_POINT
 DTOA_CFLAGS=-Ilib/libc/gdtoa -DINFNAN_CHECK -DNO_FENV_H -DUSE_LOCALE
-BOOT_LDFLAGS=-m elf_i386
-# PE32+
-UEFI_CFLAGS=-target x86_64-unknown-windows -ffreestanding -fno-builtin -mno-stack-arg-probe
-UEFI_CFLAGS+=-fno-strict-aliasing -fno-stack-protector -fno-omit-frame-pointer
-UEFI_CFLAGS+=-mno-red-zone -mno-mmx -mno-sse -O1 -std=c11 -Wall -Wextra
-UEFI_CFLAGS+=-Wno-unknown-warning-option -Werror
-UEFI_CFLAGS+=-MD -nostdinc -I. -DVBE_FALLBACK_WIDTH=${VBE_FALLBACK_WIDTH} -DVBE_FALLBACK_HEIGHT=${VBE_FALLBACK_HEIGHT} ${VBE_FORCE}
-UEFI_LDFLAGS=-subsystem:efi_application -entry:efi_main -nodefaultlib
-KERN_LDFLAGS=-m elf_x86_64
 ASM_CFLAGS=-DLOCORE
-USER_LDFLAGS=-T user/user.ld
+.include "${USER_ARCHDIR}/user.mk"
+USER_LDFLAGS=-T ${USER_LDSCRIPT}
 
-MAKEFILE_DEP=${.CURDIR}/Makefile
+MAKEFILE_DEP=${.CURDIR}/Makefile ${ARCHDIR}/arch.mk ${ARCHDIR}/rules.mk ${BOOT_ARCHDIR}/boot.mk ${USER_ARCHDIR}/user.mk
 
-MBR_ELF=${OBJDIR}/boot/mbr.elf
-MBR_BIN=${OBJDIR}/boot/mbr.bin
-STAGE2_ELF=${OBJDIR}/boot/stage2.elf
-STAGE2_BIN=${OBJDIR}/boot/stage2.bin
 KERNEL=${OBJDIR}/kern/kernel
 KERNEL_BOOT=${OBJDIR}/kern/kernel.boot
-LIBRARY=${OBJDIR}/lib/libPRONINX_x86_64.a
-ENTRYOTHER=${OBJDIR}/kern/entryother
-REALMODE=${OBJDIR}/kern/rmtramp
-WAKECODE=${OBJDIR}/kern/wakecode
-BLOBS=${OBJDIR}/kern/blobs.o
-BOOTX64=${OBJDIR}/boot/uefi/BOOTX64.EFI
+LIBRARY=${OBJDIR}/lib/libPRONINX_${KERN_ARCH}.a
 MKIMG=${OBJDIR}/tools/mkimg
 FONTCVT=${OBJDIR}/tools/fontcvt
 PRONINX_IMG=${OBJDIR}/PRONINX.img
 FS_IMG=${OBJDIR}/fs.img
 
-MBR_ASM=boot/stage_1.S
-STAGE2_ASM=boot/entry.S boot/a20.S boot/realprot.S boot/bios.S
 # both loaders
 BOOTCOMMON_SRCS=boot/gpt.c boot/ufs2read.c boot/rootconf.c boot/autoboot.c
-STAGE2_SRCS=boot/main.c boot/disk.c boot/fat.c boot/video.c boot/coreboot.c boot/usbhand.c ${BOOTCOMMON_SRCS}
-UEFI_SRCS=boot/uefi/main.c boot/uefi/file.c boot/uefi/video.c boot/uefi/mem.c boot/uefi/pci.c
-UEFI_ASM_SRCS=boot/uefi/tramp.S
-KERN_SRCS!=cd ${.CURDIR} && find kern -type f -name '*.c' -print
-KERN_ASM_SRCS=kern/entry.S kern/swtch.S kern/trapasm.S kern/vectors.S \
-	kern/sigtramp.S kern/msrtry.S kern/copy.S kern/acpi/wakeup.S kern/setjmp.S
-LWIP_SRCS=third_party/lwip/src/core/def.c third_party/lwip/src/core/dns.c third_party/lwip/src/core/init.c third_party/lwip/src/core/inet_chksum.c third_party/lwip/src/core/ip.c third_party/lwip/src/core/mem.c third_party/lwip/src/core/memp.c third_party/lwip/src/core/netif.c third_party/lwip/src/core/pbuf.c third_party/lwip/src/core/raw.c third_party/lwip/src/core/stats.c third_party/lwip/src/core/sys.c third_party/lwip/src/core/tcp.c third_party/lwip/src/core/tcp_in.c third_party/lwip/src/core/tcp_out.c third_party/lwip/src/core/timeouts.c third_party/lwip/src/core/udp.c third_party/lwip/src/core/ipv4/dhcp.c third_party/lwip/src/core/ipv4/etharp.c third_party/lwip/src/core/ipv4/icmp.c third_party/lwip/src/core/ipv4/igmp.c third_party/lwip/src/core/ipv4/ip4.c third_party/lwip/src/core/ipv4/ip4_addr.c third_party/lwip/src/core/ipv4/ip4_frag.c \
-	third_party/lwip/src/core/ipv6/dhcp6.c third_party/lwip/src/core/ipv6/ethip6.c \
-	third_party/lwip/src/core/ipv6/icmp6.c third_party/lwip/src/core/ipv6/inet6.c \
-	third_party/lwip/src/core/ipv6/ip6.c third_party/lwip/src/core/ipv6/ip6_addr.c \
-	third_party/lwip/src/core/ipv6/ip6_frag.c third_party/lwip/src/core/ipv6/mld6.c \
-	third_party/lwip/src/core/ipv6/nd6.c third_party/lwip/src/netif/ethernet.c
+.include "${BOOT_ARCHDIR}/boot.mk"
+
+KERN_COMMON_SRCS!=cd ${.CURDIR} && find kern -path ${ARCHROOT} -prune -o -type f -name '*.c' -print
+KERN_ARCH_SRCS!=cd ${.CURDIR} && find ${ARCHDIR} -type f -name '*.c' -print
+KERN_SRCS=${KERN_COMMON_SRCS} ${KERN_ARCH_SRCS}
+.include "kern/net/lwip/sources.mk"
 # zlib, Z_SOLO
 ZLIB_SRCS=third_party/zlib/adler32.c third_party/zlib/deflate.c third_party/zlib/inffast.c third_party/zlib/inflate.c third_party/zlib/inftrees.c third_party/zlib/trees.c third_party/zlib/zutil.c
 ZLIB_CFLAGS=-DZ_SOLO -DNO_GZIP -Ithird_party/zlib
@@ -95,27 +90,26 @@ LZ4_SRCS=third_party/lz4/lz4.c
 LZ4_FRAMES=-Wno-frame-larger-than
 CC_INCLUDE!=${CC} -print-resource-dir
 LZ4_CFLAGS=-ffreestanding -isystem ${CC_INCLUDE}/include -DLZ4_FREESTANDING=1 -DLZ4_memcpy=__builtin_memcpy -DLZ4_memmove=__builtin_memmove -DLZ4_memset=__builtin_memset -Ithird_party/lz4
-X86EMU_SRCS=third_party/x86emu/x86emu.c
-X86EMU_CFLAGS=-Ithird_party/x86emu/port -Ithird_party/x86emu
 # Intel shared code
 E1000_SRCS!=cd ${.CURDIR} && find third_party/e1000 -type f -name '*.c' -print
 LIB_SRCS=lib/string.c lib/ffs.c
-USER_CRT_SRC=lib/csu/crt0.S
-USER_CRT=${OBJDIR}/lib/csu/crt0.o
+USER_CRT_SRC=${USER_ARCHDIR}/crt0.S
+CSU_OBJDIR=${OBJDIR}/csu/${KERN_ARCH}
+USER_CRT=${CSU_OBJDIR}/${USER_CRT_SRC:T:R}.o
 # no POSIX module
-FNU_CRT_SRC=lib/csu/fnucrt.S
-FNU_CRT=${OBJDIR}/lib/csu/fnucrt.o
+FNU_CRT_SRC=${USER_ARCHDIR}/fnucrt.S
+FNU_CRT=${CSU_OBJDIR}/${FNU_CRT_SRC:T:R}.o
 FNU_ONLY=tests/fnuonly.c tests/fnuthreads.c
 # LIBRARIES
 LIBS=fnu c util z crypt ssh m cpp
 LIB_cpp_SRCS=lib/libcpp/lex.c lib/libcpp/macro.c lib/libcpp/expr.c lib/libcpp/process.c
 LIBS.cpp=cpp
 LIBS.cpptest=cpp
-LIB_fnu_SRCS=lib/libfnu/usys.S lib/libfnu/table.c lib/libfnu/net.c lib/libfnu/errstr.c \
+LIB_fnu_SRCS=${USER_ARCHDIR}/usys.S lib/libfnu/table.c lib/libfnu/net.c lib/libfnu/errstr.c \
 	lib/libfnu/resolve.c
 # included by regexec.c
-LIB_c_SRCS!=cd ${.CURDIR} && find lib/libc -type f \( -name '*.c' -o -name '*.S' \) ! -name engine.c -print
-LIB_c_SRCS+=${LIB_SRCS}
+LIB_c_SRCS!=cd ${.CURDIR} && find lib/libc lib/libc/arch/${LIB_ARCH} -path lib/libc/arch -prune -o -type f \( -name '*.c' -o -name '*.S' \) ! -name engine.c -print
+LIB_c_SRCS+=${LIB_SRCS} ${LIB_c_EXTRA}
 LIB_c_INCS=${LIBC_CFLAGS}
 # libutil
 LIB_util_SRCS!=cd ${.CURDIR} && find lib/libutil -type f -name '*.c' -print
@@ -161,7 +155,7 @@ LIBM_COMMON=b_exp__D.c b_log__D.c b_tgamma.c \
 	s_tan.c s_tanf.c s_tanh.c s_tanhf.c s_trunc.c \
 	s_truncf.c w_drem.c w_dremf.c w_gamma.c w_gamma_r.c w_gammaf.c \
 	w_gammaf_r.c w_lgamma.c w_lgammaf.c
-LIBM_LONG=e_acoshl.c e_acosl.c e_asinl.c e_atan2l.c e_atanhl.c \
+LIBM_LONG?=e_acoshl.c e_acosl.c e_asinl.c e_atan2l.c e_atanhl.c \
 	e_coshl.c s_cabsl.c s_cacoshl.c s_cacosl.c s_cargl.c \
 	s_casinhl.c s_casinl.c s_catanhl.c s_catanl.c s_ccoshl.c \
 	s_ccosl.c s_cexpl.c s_cimagl.c s_clogl.c s_conjl.c s_cpowl.c \
@@ -184,16 +178,17 @@ LIBM_PURE=s_cabs.c s_cacos.c s_cacosh.c s_carg.c s_casin.c \
 	s_cproj.c s_cprojf.c s_round.c s_roundf.c s_scalbln.c s_signgam.c 
 LIB_m_SRCS!=cd ${.CURDIR}/lib/libm && for f in ${LIBM_COMMON} ${LIBM_PURE} ${LIBM_LONG}; do \
 	s=$${f%.c}.S; \
-	if [ -e arch/amd64/$$s ]; then echo lib/libm/arch/amd64/$$s; \
-	elif [ -e arch/amd64/$$f ]; then echo lib/libm/arch/amd64/$$f; \
+	if [ -e arch/${LIB_ARCH}/$$s ]; then echo lib/libm/arch/${LIB_ARCH}/$$s; \
+	elif [ -e arch/${LIB_ARCH}/$$f ]; then echo lib/libm/arch/${LIB_ARCH}/$$f; \
 	elif [ -e src/$$f ]; then echo lib/libm/src/$$f; \
-	else echo lib/libm/src/ld80/$$f; fi; done | sort -u
+	else echo lib/libm/src/${LIBM_LDBL}/$$f; fi; done | sort -u
+LIB_m_SRCS+=${LIB_m_EXTRA}
 LIB_m_INCS=-Ilib/libm/hidden -include lib/libm/hidden/namespace.h -Ilib/libm/src \
-	-Ilib/libm/src/ld80 -Ilib/libm/arch/amd64
-LIB_m_CFLAGS=-std=gnu11
-LIB_crypt_SRCS!=cd ${.CURDIR} && find lib/libcrypt -type f \( -name '*.c' -o -name '*.S' \) ! -name helper.c -print
-LIB_crypt_INCS=-Ilib/libcrypt/hidden -Ilib/libcrypt -Ilib/libcrypt/arch/amd64 \
-	-Ilib/libc/arch/amd64 -include lib/libc/include/namespace.h
+	-Ilib/libm/src/${LIBM_LDBL} -Ilib/libm/arch/${LIB_ARCH}
+LIB_m_CFLAGS+=-std=gnu11
+LIB_crypt_SRCS!=cd ${.CURDIR} && find lib/libcrypt lib/libcrypt/arch/${LIB_ARCH} -path lib/libcrypt/arch -prune -o -type f \( -name '*.c' -o -name '*.S' \) ! -name helper.c -print
+LIB_crypt_INCS=-Ilib/libcrypt/hidden -Ilib/libcrypt -Ilib/libcrypt/arch/${LIB_ARCH} \
+	-Ilib/libc/arch/${LIB_ARCH} -include lib/libc/include/namespace.h
 # libssh
 LIB_ssh_SRCS=user/ssh/chacha.c user/ssh/chacha_x4.c user/ssh/poly1305.c user/ssh/ed25519.c \
 	user/ssh/smult_curve25519_ref.c user/ssh/keys.c user/ssh/transport.c
@@ -220,39 +215,25 @@ LIBC=${LIB_c}
 USER_SRCS!=cd ${.CURDIR} && find user -maxdepth 1 -type f -name '*.c' -print
 # tests
 TEST_SRCS!=cd ${.CURDIR} && find tests -maxdepth 1 -type f -name '*.c' ! -name fnuonly.c ! -name fnuthreads.c ! -name sshtest.c -print
-MBR_OBJS=
-STAGE2_OBJS=
-UEFI_OBJS=
 KERN_OBJS=
 LWIP_OBJS=
 E1000_OBJS=
 LZ4_OBJS=
-X86EMU_OBJS=
+ARCH_AUX_OBJS=
 LIB_OBJS=
 USER_BINS=
-.for src in ${MBR_ASM}
-MBR_OBJS+=${OBJDIR}/${src:R}.o
-.endfor
-.for src in ${STAGE2_ASM} ${STAGE2_SRCS}
-STAGE2_OBJS+=${OBJDIR}/${src:R}.o
-.endfor
-.for src in ${UEFI_SRCS} ${UEFI_ASM_SRCS}
-UEFI_OBJS+=${OBJDIR}/${src:R}.o
-.endfor
-.for src in ${BOOTCOMMON_SRCS}
-UEFI_OBJS+=${OBJDIR}/efi/${src:R}.o
-.endfor
 .for src in ${KERN_SRCS} ${KERN_ASM_SRCS}
 KERN_OBJS+=${OBJDIR}/${src:R}.o
 .endfor
+KERN_OBJS+=${KERN_EXTRA_OBJS}
 .for src in ${LWIP_SRCS}
 LWIP_OBJS+=${OBJDIR}/${src:R}.o
 .endfor
 .for src in ${LZ4_SRCS}
 LZ4_OBJS+=${OBJDIR}/${src:R}.o
 .endfor
-.for src in ${X86EMU_SRCS}
-X86EMU_OBJS+=${OBJDIR}/${src:R}.o
+.for src in ${ARCH_AUX_SRCS}
+ARCH_AUX_OBJS+=${OBJDIR}/${src:R}.o
 .endfor
 .for src in ${E1000_SRCS}
 E1000_OBJS+=${OBJDIR}/${src:R}.o
@@ -393,43 +374,8 @@ IMAGES=${PRONINX_IMG} ${FS_IMG}
 .SUFFIXES:
 .PHONY: installer default all clean format font ci smoke qemu qemu-disk qemu-live qemu-uefi qemu-debug lldb
 .MAIN: default
-default: ${IMAGES}
+default: ${IMAGES} installer
 all: default
-
-${MBR_ELF}: ${MBR_OBJS}
-	@mkdir -p ${.TARGET:H}
-	${LD} -m elf_i386 --image-base=0 -N -Ttext 0x600 -e start -o ${.TARGET} ${MBR_OBJS}
-
-${MBR_BIN}: ${MBR_ELF}
-	${OBJCOPY} -O binary -j .stage_1 ${.ALLSRC} ${.TARGET}
-
-${STAGE2_ELF}: ${STAGE2_OBJS} boot/stage2.ld
-	@mkdir -p ${.TARGET:H}
-	${LD} -m elf_i386 --image-base=0 -N -T boot/stage2.ld -o ${.TARGET} ${STAGE2_OBJS}
-
-${STAGE2_BIN}: ${STAGE2_ELF}
-	${OBJCOPY} -O binary ${.ALLSRC} ${.TARGET}
-
-${BOOTX64}: ${UEFI_OBJS}
-	@mkdir -p ${.TARGET:H}
-	${LDPE} ${UEFI_LDFLAGS} -out:${.TARGET} ${UEFI_OBJS}
-
-.for src in ${UEFI_SRCS} ${UEFI_ASM_SRCS}
-${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
-	@mkdir -p ${.TARGET:H}
-	${CC} ${UEFI_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} -c -o ${.TARGET} ${src}
-.endfor
-.for src in ${BOOTCOMMON_SRCS}
-${OBJDIR}/efi/${src:R}.o: ${src} ${MAKEFILE_DEP}
-	@mkdir -p ${.TARGET:H}
-	${CC} ${UEFI_CFLAGS} -c -o ${.TARGET} ${src}
-.endfor
-
-.for src in ${MBR_ASM} ${STAGE2_ASM} ${STAGE2_SRCS}
-${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
-	@mkdir -p ${.TARGET:H}
-	${CC} ${BOOT_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} -c -o ${.TARGET} ${src}
-.endfor
 
 ${LIBRARY}: ${LIB_OBJS}
 	@mkdir -p ${.TARGET:H}
@@ -456,19 +402,19 @@ ${OBJDIR}/lib${l}/${src:R}.o: ${src} ${MAKEFILE_DEP}
 .endfor
 .endfor
 
-${FNU_CRT}: ${FNU_CRT_SRC} ${MAKEFILE_DEP}
+${FNU_CRT}: ${FNU_CRT_SRC} ${USER_LDSCRIPT} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
 	${CC} ${USER_CFLAGS} ${ASM_CFLAGS} -c -o ${.TARGET} ${FNU_CRT_SRC}
 
 .for src in ${FNU_ONLY}
 ${OBJDIR}/${src:R}: ${src} ${FNU_CRT} ${LIBFNU} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
-	${CC} ${CFLAGS} -m64 -nostdinc -I. -c -o ${.TARGET}.o ${src}
+	${CC} ${CFLAGS} ${USER_ARCH_CFLAGS} -nostdinc -I. -MT ${.TARGET} -c -o ${.TARGET}.o ${src}
 	${LD} ${USER_LDFLAGS} -o ${.TARGET} ${FNU_CRT} ${.TARGET}.o -L${OBJDIR}/lib -lfnu
 	${OBJDUMP} -S ${.TARGET} > ${.TARGET}.asm
 .endfor
 
-${USER_CRT}: ${USER_CRT_SRC} ${MAKEFILE_DEP}
+${USER_CRT}: ${USER_CRT_SRC} ${USER_LDSCRIPT} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
 	${CC} ${USER_CFLAGS} ${ASM_CFLAGS} -c -o ${.TARGET} ${USER_CRT_SRC}
 .for src in ${LIB_SRCS}
@@ -477,40 +423,16 @@ ${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
 	${CC} ${LIB_CFLAGS} -c -o ${.TARGET} ${src}
 .endfor
 
-${ENTRYOTHER}: kern/entryother.S ${MAKEFILE_DEP}
-	@mkdir -p ${.TARGET:H}
-	${CC} ${CFLAGS} ${ASM_CFLAGS} -m32 -nostdinc -I. -MT ${.TARGET} -c -o ${.TARGET}.o kern/entryother.S
-	${LD} -m elf_i386 --image-base=0 -N -e start -Ttext 0 -o ${.TARGET}.out ${.TARGET}.o
-	${OBJCOPY} -S -O binary ${.TARGET}.out ${.TARGET}
-	${OBJDUMP} -S ${.TARGET}.o > ${.TARGET}.asm
+.include "${ARCHDIR}/rules.mk"
 
-${REALMODE}: kern/rmtramp.S kern/realmode.h ${MAKEFILE_DEP}
+${KERNEL}: ${KERN_OBJS} ${LWIP_OBJS} ${E1000_OBJS} ${LZ4_OBJS} ${ARCH_AUX_OBJS} ${KERN_LDSCRIPT} ${BLOBS} ${LIBRARY}
 	@mkdir -p ${.TARGET:H}
-	${CC} ${CFLAGS} ${ASM_CFLAGS} -m32 -nostdinc -I. -Ikern -MT ${.TARGET} -c -o ${.TARGET}.o kern/rmtramp.S
-	${LD} -m elf_i386 --image-base=0 -N -e realmode_enter -Ttext 0 -o ${.TARGET}.out ${.TARGET}.o
-	${OBJCOPY} -S -O binary ${.TARGET}.out ${.TARGET}
-	${OBJDUMP} -S ${.TARGET}.o > ${.TARGET}.asm
-
-# from OBJDIR: ld -b binary bakes the path in
-${WAKECODE}: kern/acpi/wakecode.S kern/acpi/wake.h ${MAKEFILE_DEP}
-	@mkdir -p ${.TARGET:H}
-	${CC} ${CFLAGS} ${ASM_CFLAGS} -m32 -nostdinc -I. -Ikern -Ikern/acpi -MT ${.TARGET} -c -o ${.TARGET}.o kern/acpi/wakecode.S
-	${LD} -m elf_i386 --image-base=0 -N -e wakeup_start -Ttext 0 -o ${.TARGET}.out ${.TARGET}.o
-	${OBJCOPY} -S -O binary ${.TARGET}.out ${.TARGET}
-	${OBJDUMP} -S ${.TARGET}.o > ${.TARGET}.asm
-
-${BLOBS}: ${ENTRYOTHER} ${REALMODE} ${WAKECODE} ${MAKEFILE_DEP}
-	cd ${OBJDIR}/kern && ${LD} -r ${KERN_LDFLAGS} -b binary -o blobs.o \
-		entryother rmtramp wakecode
-
-${KERNEL}: ${KERN_OBJS} ${LWIP_OBJS} ${E1000_OBJS} ${LZ4_OBJS} ${X86EMU_OBJS} kern/kernel.ld ${BLOBS} ${LIBRARY}
-	@mkdir -p ${.TARGET:H}
-	${LD} ${KERN_LDFLAGS} -T kern/kernel.ld -o ${.TARGET} ${KERN_OBJS} ${LWIP_OBJS} ${E1000_OBJS} ${LZ4_OBJS} ${X86EMU_OBJS} ${BLOBS} -L${OBJDIR}/lib -lPRONINX_x86_64
+	${LD} ${KERN_LDFLAGS} -T ${KERN_LDSCRIPT} -o ${.TARGET} ${KERN_OBJS} ${LWIP_OBJS} ${E1000_OBJS} ${LZ4_OBJS} ${ARCH_AUX_OBJS} ${BLOBS} ${LIBRARY}
 	${OBJDUMP} -S ${.TARGET} > ${.TARGET}.asm
-.for src in ${KERN_SRCS} ${KERN_ASM_SRCS} ${LWIP_SRCS} ${E1000_SRCS} ${LZ4_SRCS} ${X86EMU_SRCS}
+.for src in ${KERN_SRCS} ${KERN_ASM_SRCS} ${LWIP_SRCS} ${E1000_SRCS} ${LZ4_SRCS} ${ARCH_AUX_SRCS}
 ${OBJDIR}/${src:R}.o: ${src} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
-	${CC} ${KERN_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} ${src:Mthird_party/lz4/*:C/.+/${LZ4_CFLAGS} ${LZ4_FRAMES}/} ${src:Mkern/hibernate.c:C/.+/${LZ4_CFLAGS}/} ${src:Mthird_party/x86emu/*:C/.+/${X86EMU_CFLAGS}/} ${src:Mkern/x86bios.c:C/.+/${X86EMU_CFLAGS}/} -fno-pic -Ikern -I${OBJDIR}/kern -Ikern/net -Ikern/storage -Ikern/usb -Ikern/acpi -Ikern/net/lwip/port/include -Ithird_party/lwip/src/include -Ithird_party/e1000 -c -o ${.TARGET} ${src}
+	${CC} ${KERN_CFLAGS} ${src:M*.S:C/.+/${ASM_CFLAGS}/} ${src:Mthird_party/lz4/*:C/.+/${LZ4_CFLAGS} ${LZ4_FRAMES}/} ${src:Mkern/hibernate.c:C/.+/${LZ4_CFLAGS}/} ${src:M${ARCH_AUX_DIR}/*:C/.+/${ARCH_AUX_CFLAGS}/} ${src:M${ARCH_AUX_DRIVER}:C/.+/${ARCH_AUX_CFLAGS}/} -fno-pic -Ikern -I${OBJDIR}/kern -Ikern/net -Ikern/storage -Ikern/usb -Ikern/net/lwip/port/include -Ithird_party/lwip/src/include -Ithird_party/e1000 -c -o ${.TARGET} ${src}
 .endfor
 
 # teken state table
@@ -518,11 +440,6 @@ ${OBJDIR}/kern/teken_state.h: kern/teken_sequences kern/teken_gensequences ${MAK
 	@mkdir -p ${.TARGET:H}
 	awk -f kern/teken_gensequences kern/teken_sequences > ${.TARGET}
 ${OBJDIR}/kern/teken.o: ${OBJDIR}/kern/teken_state.h
-
-kern/vectors.S: kern/vectors.sh
-	tr -d '\r' < ${.ALLSRC} | sh > ${.TARGET}
-
-	chmod +x ${.TARGET}
 
 # yacc on the host
 BYACC=${OBJDIR}/tools/yacc/yacc
@@ -554,7 +471,7 @@ font: ${FONTCVT}
 .for src in ${USER_SRCS} ${TEST_SRCS}
 ${OBJDIR}/${src:R}: ${src} ${USER_CRT} ${LIBS.${src:T:R}:@l@${LIB_${l}}@} ${LIBC} ${LIBFNU} ${MAKEFILE_DEP}
 	@mkdir -p ${.TARGET:H}
-	${CC} ${USER_CFLAGS} -c -o ${.TARGET}.o ${src}
+	${CC} ${USER_CFLAGS} ${src:Mtests/*:C,^.*$,-I${TEST_ARCHDIR},} -MT ${.TARGET} -c -o ${.TARGET}.o ${src}
 	${LD} ${USER_LDFLAGS} -o ${.TARGET} ${USER_CRT} ${.TARGET}.o -L${OBJDIR}/lib ${LIBS.${src:T:R}:@l@-l${l}@} -lc -lfnu
 	${OBJDUMP} -S ${.TARGET} > ${.TARGET}.asm
 .endfor
@@ -576,29 +493,29 @@ INSTALL_BINS+=${OBJDIR}/install/${src:T:R}
 .for src in ${USER_SRCS}
 ${OBJDIR}/install/${src:T:R}: ${OBJDIR}/${src:R}
 	@mkdir -p ${.TARGET:H}
-	${OBJCOPY} --strip-debug ${.ALLSRC} ${.TARGET}
+	${OBJCOPY} ${OBJCOPY_STRIP} ${.ALLSRC} ${.TARGET}
 .endfor
 INSTALL_BINS+=${OBJDIR}/install/sh
 ${OBJDIR}/install/sh: ${OBJDIR}/user/sh
 	@mkdir -p ${.TARGET:H}
-	${OBJCOPY} --strip-debug ${.ALLSRC} ${.TARGET}
+	${OBJCOPY} ${OBJCOPY_STRIP} ${.ALLSRC} ${.TARGET}
 .for p in ${PROGS:Nsshtest}
 INSTALL_BINS+=${OBJDIR}/install/${p}
 ${OBJDIR}/install/${p}: ${PROG_${p}}
 	@mkdir -p ${.TARGET:H}
-	${OBJCOPY} --strip-debug ${.ALLSRC} ${.TARGET}
+	${OBJCOPY} ${OBJCOPY_STRIP} ${.ALLSRC} ${.TARGET}
 .endfor
 INSTALL_TESTS=
 .for src in ${TEST_SRCS} ${FNU_ONLY}
 INSTALL_TESTS+=${OBJDIR}/install/tests/${src:T:R}
 ${OBJDIR}/install/tests/${src:T:R}: ${OBJDIR}/${src:R}
 	@mkdir -p ${.TARGET:H}
-	${OBJCOPY} --strip-debug ${.ALLSRC} ${.TARGET}
+	${OBJCOPY} ${OBJCOPY_STRIP} ${.ALLSRC} ${.TARGET}
 .endfor
 INSTALL_TESTS+=${OBJDIR}/install/tests/sshtest
 ${OBJDIR}/install/tests/sshtest: ${PROG_sshtest}
 	@mkdir -p ${.TARGET:H}
-	${OBJCOPY} --strip-debug ${.ALLSRC} ${.TARGET}
+	${OBJCOPY} ${OBJCOPY_STRIP} ${.ALLSRC} ${.TARGET}
 
 ${SH_OBJ}/mknodes ${SH_OBJ}/mksyntax: ${SH_DIR}/mknodes.c ${SH_DIR}/mksyntax.c ${SH_DIR}/parser.h
 	@mkdir -p ${SH_OBJ}
@@ -662,12 +579,15 @@ SKEL_FILES!=cd ${.CURDIR} && find etc/skel -type f -print
 ROOT_TREE=${OBJDIR}/root
 PRODUCT_NAME!=sed -n 's/^\#define FNU_PRODUCT_NAME "\(.*\)"$$/\1/p' inc/product.h
 PRODUCT_VERSION!=sed -n 's/^\#define FNU_PRODUCT_VERSION "\(.*\)"$$/\1/p' inc/product.h
-CPP_HEADERS!=cd ${.CURDIR} && find include inc -type f -name '*.h' -print
+CPP_HEADERS!=cd ${.CURDIR} && find ${USER_INCROOT} ${ABI_INCROOT} ${USER_INCDIR}/machine ${ABI_INCDIR}/abi \
+	-name arch -prune -o -type f -name '*.h' -print
 ROOT_UUID=${OBJDIR}/root.uuid
 KEYMAPS!=cd ${.CURDIR} && find share/vt/keymaps -type f -print
 SMIT_MENUS!=cd ${.CURDIR} && find share/fnu/smit -type f -print
 RC_FILES!=cd ${.CURDIR} && find etc/rc.d -type f -print
-${OBJDIR}/root.stamp: inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKEFILE_DEP} etc/filesystems etc/master.passwd etc/passwd etc/group etc/doas.conf etc/motd etc/profile etc/shrc etc/myname etc/hosts etc/shells etc/rc.conf etc/init.conf etc/users.conf etc/sysctl.conf etc/syslog.conf etc/fnupkg.conf ${RC_FILES} ${SKEL_FILES} ${KEYMAPS} ${SMIT_MENUS} share/misc/units.lib ${BASE_LIST} ${REPO_ONLY_LIST} ${DEMO_PKGS}
+.include "ports/xorg/Makefile.inc"
+
+${OBJDIR}/root.stamp: ${XORG_STAMP} tools/mkpackages.sh tools/mkrepo.sh inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${INSTALL_TESTS} tests/run ${MKIMG} ${MAKEFILE_DEP} etc/filesystems etc/master.passwd etc/passwd etc/group etc/doas.conf etc/motd etc/profile etc/shrc etc/myname etc/hosts etc/shells etc/rc.conf etc/init.conf etc/users.conf etc/sysctl.conf etc/syslog.conf etc/fnupkg.conf ${RC_FILES} ${SKEL_FILES} ${KEYMAPS} ${SMIT_MENUS} share/misc/units.lib ${BASE_LIST} ${REPO_ONLY_LIST} ${DEMO_PKGS}
 	rm -rf ${ROOT_TREE}
 	mkdir -p ${ROOT_TREE}/usr/bin ${ROOT_TREE}/etc ${ROOT_TREE}/dev ${ROOT_TREE}/mnt ${ROOT_TREE}/data ${ROOT_TREE}/tmp
 	mkdir -p ${ROOT_TREE}/var/run ${ROOT_TREE}/var/log/svc ${ROOT_TREE}/var/tmp ${ROOT_TREE}/var/empty ${ROOT_TREE}/var/db
@@ -680,13 +600,13 @@ ${OBJDIR}/root.stamp: inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${
 	for b in ${INSTALL_BINS:N*/chpass:N*/doas:N*/passwd:N*/ping:N*/su}; do \
 		bn=$${b##*/}; \
 		case " ${REPO_ONLY_NAMES} " in *" $$bn "*) continue ;; esac; \
-		install -m 0555 ${.CURDIR}/$$b ${ROOT_TREE}/usr/bin/; \
+		install -m 0555 "$$b" ${ROOT_TREE}/usr/bin/; \
 	done
-	for b in ${SETUID_BINS}; do install -m 4555 ${.CURDIR}/${OBJDIR}/install/$$b ${ROOT_TREE}/usr/bin/; done
+	for b in ${SETUID_BINS}; do install -m 4555 "${OBJDIR}/install/$$b" ${ROOT_TREE}/usr/bin/; done
 	for l in ${BIN_LINKS}; do ln ${ROOT_TREE}/usr/bin/$${l#*=} ${ROOT_TREE}/usr/bin/$${l%=*}; done
 	# non-base tools ship as .fpkg AND are pre-registered so fnupkg remove works
 	rm -rf ${FNUPKG_REPO}
-	sh ${.CURDIR}/tools/mkpackages.sh ${OBJDIR}/install ${FNUPKG_REPO} ${BASE_LIST} '${BIN_LINKS}' ${REPO_ONLY_LIST}
+	FNU_PKG_ARCH=${LIB_ARCH} sh ${.CURDIR}/tools/mkpackages.sh ${OBJDIR}/install ${FNUPKG_REPO} ${BASE_LIST} '${BIN_LINKS}' ${REPO_ONLY_LIST}
 	sh ${.CURDIR}/tools/mkrepo.sh ${FNUPKG_REPO}
 	mkdir -p ${ROOT_TREE}/usr/share/fnupkg/repo
 	install -m 0644 ${FNUPKG_REPO}/*.fpkg ${FNUPKG_REPO}/index ${ROOT_TREE}/usr/share/fnupkg/repo/
@@ -706,20 +626,33 @@ ${OBJDIR}/root.stamp: inc/product.h ${CPP_HEADERS} ${LIB_cpp} ${INSTALL_BINS} ${
 		done; \
 	fi
 	mkdir -p ${ROOT_TREE}/usr/include/inc ${ROOT_TREE}/usr/lib
-	cp -R include/. ${ROOT_TREE}/usr/include/
-	for h in inc/*.h; do install -m 0644 "$$h" ${ROOT_TREE}/usr/include/inc/; done
+	for item in ${USER_INCROOT}/*; do \
+		case "$$item" in */arch) continue ;; esac; \
+		cp -R "$$item" ${ROOT_TREE}/usr/include/; \
+	done
+	cp -R ${USER_INCDIR}/machine ${ABI_INCDIR}/abi ${ROOT_TREE}/usr/include/
+	for h in ${ABI_INCROOT}/*.h; do install -m 0644 "$$h" ${ROOT_TREE}/usr/include/inc/; done
 	install -m 0644 ${LIB_cpp} ${ROOT_TREE}/usr/lib/
 	mkdir -p ${ROOT_TREE}/usr/tests
-	for b in ${INSTALL_TESTS}; do install -m 0555 ${.CURDIR}/$$b ${ROOT_TREE}/usr/tests/; done
+	for b in ${INSTALL_TESTS}; do install -m 0555 "$$b" ${ROOT_TREE}/usr/tests/; done
 	install -m 0555 ${.CURDIR}/tests/run ${ROOT_TREE}/usr/tests/run
+	cp -Rp ${XORG_DIR}/install/. ${ROOT_TREE}/
 	${MKIMG} -G > ${ROOT_UUID}
 	install -m 0644 ${.CURDIR}/etc/filesystems ${.CURDIR}/etc/passwd ${.CURDIR}/etc/group ${.CURDIR}/etc/profile ${.CURDIR}/etc/shrc ${.CURDIR}/etc/myname ${.CURDIR}/etc/hosts ${.CURDIR}/etc/shells ${.CURDIR}/etc/rc.conf ${.CURDIR}/etc/init.conf ${.CURDIR}/etc/users.conf ${.CURDIR}/etc/sysctl.conf ${.CURDIR}/etc/syslog.conf ${.CURDIR}/etc/fnupkg.conf ${ROOT_TREE}/etc/
 	printf '%s %s\n\n' '${PRODUCT_NAME}' '${PRODUCT_VERSION}' > ${ROOT_TREE}/etc/motd
 	cat etc/motd >> ${ROOT_TREE}/etc/motd
 	printf 'from=/dev/part-by-label/fnu-swap type=swap at=boot\n' >> ${ROOT_TREE}/etc/filesystems
+.if defined(RV_BOOT)
+	printf 'from=/dev/part-by-label/fnu-root on=/ type=ufs2 mode=rw at=boot\n' >> ${ROOT_TREE}/etc/filesystems
+.else
 	printf 'from=/dev/part-by-uuid/%s on=/ type=ufs2 mode=rw at=boot\n' "$$(cat ${ROOT_UUID})" >> ${ROOT_TREE}/etc/filesystems
+.endif
 	mkdir -p ${ROOT_TREE}/etc/rc.d
 	install -m 0644 ${.CURDIR}/etc/rc.d/* ${ROOT_TREE}/etc/rc.d/
+.if defined(RV_BOOT)
+	sed 's|/dev/console|/dev/tty1|g' etc/rc.d/consolemouse > ${ROOT_TREE}/etc/rc.d/consolemouse
+	sed 's|^step=|step=if [ -e /dev/part-by-label/fnu-swap ]; then |; /^step=/s/$$/; fi/' etc/rc.d/swap > ${ROOT_TREE}/etc/rc.d/swap
+.endif
 	install -m 0600 ${.CURDIR}/etc/master.passwd ${ROOT_TREE}/etc/
 	install -m 0644 ${.CURDIR}/etc/skel/dot.* ${ROOT_TREE}/etc/skel/
 	for f in ${.CURDIR}/etc/skel/dot.*; do install -m 0644 $$f ${ROOT_TREE}/root/.$${f##*/dot.}; done
@@ -747,25 +680,27 @@ ${FS_IMG}: ${OBJDIR}/root.stamp ${MKIMG} tools/mkufs.sh ${MAKEFILE_DEP}
 ${KERNEL_BOOT}: ${KERNEL}
 	${OBJCOPY} --strip-debug ${KERNEL} ${.TARGET}
 
-${PRONINX_IMG}: ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${BOOTX64} ${KERNEL_BOOT} ${FS_IMG} ${OBJDIR}/root.stamp ${MKIMG} tools/mkimage.sh tools/mkufs.sh
+${PRONINX_IMG}: ${BOOT_INPUTS} ${KERNEL_BOOT} ${FS_IMG} ${OBJDIR}/root.stamp ${MKIMG} ${IMAGE_BUILDER} tools/mkufs.sh
 	@mkdir -p ${.TARGET:H}
-	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${.CURDIR}/tools/mkimage.sh ${MKIMG} ${.TARGET} ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} ${ROOT_TREE} "$$(cat ${ROOT_UUID})"
+	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${IMAGE_BUILDER} ${MKIMG} ${.TARGET} ${IMAGE_ARGS} ${ROOT_TREE} "$$(cat ${ROOT_UUID})"
 installer: ${OBJDIR}/INSTALL.img
 ${OBJDIR}/INSTALL.img: ${PRONINX_IMG}
-	@set -eu; tree=$$(mktemp -d); trap 'rm -rf "$$tree"' EXIT; \
+	@set -eu; tree=$$(mktemp -d); trap 'rm -rf "$$tree" "${.TARGET}.tmp"' EXIT; \
 	cp -Rp ${ROOT_TREE}/. "$$tree"; mkdir -p "$$tree/boot"; \
 	printf '%s\n' boot_install=YES boot_ramdisk=YES autoboot_delay=NO > "$$tree/boot/loader.conf"; \
-	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh tools/mkimage.sh ${MKIMG} ${.TARGET} ${MBR_BIN} ${MBR_ELF} ${STAGE2_BIN} ${KERNEL_BOOT} ${FS_IMG} ${BOOTX64} "$$tree" "$$(cat ${ROOT_UUID})"
+	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${IMAGE_BUILDER} ${MKIMG} ${.TARGET}.tmp ${IMAGE_ARGS} "$$tree" "$$(cat ${ROOT_UUID})"; \
+	mv ${.TARGET}.tmp ${.TARGET}
 ci: ${IMAGES}
 	test -s ${PRONINX_IMG}
 	test -s ${FS_IMG}
 	${MAKE} -C ${.CURDIR} smoke
 clean:
-	rm -f qemu.log kern/vectors.S
+	rm -f qemu.log
 	rm -rf ${OBJDIR}
 format:
 	./format.sh
 QEMU_EXTRA_OPTS?=
+.if !defined(RV_BOOT)
 QEMU_DISK?=${OBJDIR}/qemu-disk.img
 QEMU_DISK_SIZE?=1G
 QEMU_RUN=${QEMU} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS} -serial mon:stdio
@@ -783,15 +718,18 @@ qemu-disk:
 qemu-live: ${IMAGES}
 	${QEMU_RUN} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw
 qemu-uefi: ${IMAGES}
-	sh ${.CURDIR}/tools/run-uefi.sh ${QEMU} ${PRONINX_IMG} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS}
+	sh ${UEFI_RUNNER} ${QEMU} ${PRONINX_IMG} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} ${QEMU_EXTRA_OPTS}
 smoke: ${IMAGES}
 	./tools/smoke-qemu.sh ${QEMU} ${PRONINX_IMG}
 qemu-debug: ${IMAGES}
 	${QEMU} ${QEMU_VIDEO_OPTS} ${QEMU_SMP_OPTS} ${QEMU_NET_OPTS} -drive file=${PRONINX_IMG},index=0,media=disk,format=raw ${QEMU_EXTRA_OPTS} -serial mon:stdio -gdb tcp::12345 -S
+.endif
 lldb: ${KERNEL}
 	${LLDB} ${KERNEL} -o 'gdb-remote localhost:12345'
 
-.for src in ${MBR_ASM} ${STAGE2_ASM} ${STAGE2_SRCS} ${UEFI_SRCS} ${UEFI_ASM_SRCS} ${KERN_SRCS} ${KERN_ASM_SRCS} ${LWIP_SRCS} ${E1000_SRCS} ${ZLIB_SRCS} ${X86EMU_SRCS} ${LIB_SRCS} ${USER_CRT_SRC} ${USER_SRCS} ${TEST_SRCS}
+.sinclude "${USER_CRT:R}.d"
+.sinclude "${FNU_CRT:R}.d"
+.for src in ${BOOT_DEPS} ${KERN_SRCS} ${KERN_ASM_SRCS} ${LWIP_SRCS} ${E1000_SRCS} ${ZLIB_SRCS} ${ARCH_AUX_SRCS} ${LIB_SRCS} ${USER_SRCS} ${TEST_SRCS}
 .sinclude "${OBJDIR}/${src:R}.d"
 .endfor
 .for src in ${BOOTCOMMON_SRCS}
@@ -813,6 +751,5 @@ lldb: ${KERNEL}
 .for src in ${FNU_ONLY}
 .sinclude "${OBJDIR}/${src:R}.d"
 .endfor
-.for blob in ${ENTRYOTHER} ${REALMODE} ${WAKECODE}
-.sinclude "${blob}.d"
-.endfor
+
+.endif # PLATFORM_BUILD

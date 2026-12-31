@@ -135,6 +135,8 @@ static void option(struct context *ctx, const char *arg) {
   define(ctx, t);
 }
 
+#include <abi/cpp.h>
+
 #define CPP_STRINGIFY_INNER(x) #x
 #define CPP_STRINGIFY(x) CPP_STRINGIFY_INNER(x)
 #define TARGET_VALUE(x) "-D" #x "=" CPP_STRINGIFY(x)
@@ -142,7 +144,7 @@ static void option(struct context *ctx, const char *arg) {
 static void initialize(struct context *ctx) {
   static const char *const definitions[] = {
     "-D__STDC__=1", "-D__STDC_VERSION__=201112L", "-D__STDC_HOSTED__=1",
-    "-D__x86_64__=1", "-D__amd64__=1", "-D__LP64__=1", "-D_LP64=1",
+    FNU_CPP_TARGET_DEFINES,
     TARGET_VALUE(__SIZEOF_LONG__), TARGET_VALUE(__SIZEOF_POINTER__),
     TARGET_VALUE(__SIZEOF_INT__), TARGET_VALUE(__SIZEOF_SHORT__),
     TARGET_VALUE(__SIZEOF_LONG_LONG__), TARGET_VALUE(__SIZEOF_SIZE_T__),

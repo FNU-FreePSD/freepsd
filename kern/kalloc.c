@@ -5,7 +5,7 @@
 #include "mmu.h"
 #include "mutex.h"
 #include "uvm.h"
-#include "x86.h"
+#include "boot_vm.h"
 
 #define SIZE_2M 0x200000ULL
 
@@ -169,7 +169,7 @@ static void carve_modules(void) {
 }
 
 // THE LOADER'S PAGE TABLES
-// still under cr3 while page_init frees what lies past the kernel
+// still active while page_init frees what lies past the kernel
 static void carve_table(uint64_t pa, uint64_t lo, uint64_t hi) {
   int k;
 
@@ -188,29 +188,6 @@ static void carve_table(uint64_t pa, uint64_t lo, uint64_t hi) {
   carved[ncarved].end = pa + PGSIZE;
   carved[ncarved].boot = 1;
   ncarved++;
-}
-
-static void carve_boot_tables(uint64_t lo, uint64_t hi) {
-  uint64_t l4 = PTE_ADDR(rcr3()), l3, l2, *p4, *p3, *p2;
-  int i, j, k;
-
-  carve_table(l4, lo, hi);
-  p4 = (uint64_t *)P2V(l4);
-  for (i = 0; i < 512; i++) {
-    if (!(p4[i] & PTE_P))
-      continue;
-    carve_table(l3 = PTE_ADDR(p4[i]), lo, hi);
-    p3 = (uint64_t *)P2V(l3);
-    for (j = 0; j < 512; j++) {
-      if (!(p3[j] & PTE_P) || (p3[j] & PTE_PS))
-        continue;
-      carve_table(l2 = PTE_ADDR(p3[j]), lo, hi);
-      p2 = (uint64_t *)P2V(l2);
-      for (k = 0; k < 512; k++)
-        if ((p2[k] & PTE_P) && !(p2[k] & PTE_PS))
-          carve_table(PTE_ADDR(p2[k]), lo, hi);
-    }
-  }
 }
 
 // after hat_kern_setup nothing walks them
@@ -326,10 +303,10 @@ void page_init(void *vstart) {
   if (run == 0)
     panic("page_init: the loader left the kernel outside ram");
   // until hat_kern_setup only the loader's map
-  phys_temporary_top = run < FNU_BOOT_MAPPED ? run : FNU_BOOT_MAPPED;
+  phys_temporary_top = run < BOOT_MAP_LIMIT ? run : BOOT_MAP_LIMIT;
   if (phys_temporary_top <= end_phys)
     panic("page_init: the kernel ends past the loader's map");
-  carve_boot_tables(end_phys, phys_temporary_top);
+  hat_boot_tables(end_phys, phys_temporary_top, carve_table);
   free_uncarved(end_phys, phys_temporary_top);
   if (page_pool.free_pages == 0)
     panic("page_init: no free memory next to the kernel");

@@ -106,27 +106,17 @@ volatile uint32_t *regs = (volatile uint32_t *)dev->mmio_vaddr;
 
 ## 5. Interrupt & Polling Dispatching
 
-Hardware interrupts routed by the IOAPIC trigger the kernel trap handler in [`kern/trap.c`](../kern/trap.c).
-
-### Interrupt Handler
-```c
-// In kern/trap.c
-default:
-  if (tf->trapno >= T_IRQ0 && tf->trapno < T_IRQ0 + IRQ_SPURIOUS &&
-      driver_dispatch_irq(tf->trapno - T_IRQ0)) {
-    lapiceoi();
-    break;
-  }
-```
-
-`driver_dispatch_irq(irq)` traverses active devices and invokes `dev->driver->intr(dev)`.
+On x86_64 the [trap handler](../kern/arch/x86_64/trap.c) checks whether the
+vector belongs to a device. It calls [intr_dispatch](../kern/arch/x86_64/intr.c)
+to invoke each registered handler for that vector, then acknowledges the
+interrupt at the local APIC. A return value of zero means no handler claimed it.
 
 ### Polling Fallback
 To safeguard against lost interrupts or firmware latency, the timer tick (10 ms period) executes `driver_poll_all()`, which invokes `dev->driver->poll(dev)` for active devices.
 
 ### How a device gets its interrupt
 `driver_setup_intr` tries MSI-X, then MSI, then the INTx pin. A pin is
-routed through the ACPI `_PRT` (`kern/acpi/prt.c`), then the MP table, then
+routed through the ACPI `_PRT` (`kern/arch/x86_64/acpi/prt.c`), then the MP table, then
 the interrupt line register. PCI pins are level triggered, active low,
 unless the firmware says otherwise.
 
@@ -141,7 +131,7 @@ Modelled on DragonFly's `if_em.c`, on top of Intel's shared code in
 driver adds `e1000_osdep.[ch]`, the descriptor rings and `em_reset`. Device
 ids come from FreeBSD's `em` and `igb`.
 
-### PS/2 mouse (`kern/psm.c`, `kern/atkbdc.c`)
+### PS/2 mouse (`kern/arch/x86_64/drivers/psm.c`, `kern/arch/x86_64/drivers/atkbdc.c`)
 
 FreeBSD's `psm(4)` on its `atkbdc(4)`. The controller keeps a queue per
 device so bytes are not lost. Vendor probes run in FreeBSD's order. Bad
@@ -157,7 +147,7 @@ of 255 queue heads, iTDs and siTDs. EHCI descriptors come from `kalloc_low()`
 and data buffers from the DMA arena below 4 GB. Low and full speed ports go
 to the companion controller. Up to four EHCI controllers attach.
 
-### Serial lines (`kern/uart.c`)
+### Serial lines (`kern/arch/x86_64/drivers/uart.c`)
 
 A port of OpenBSD's `com(4)`. It probes the four legacy ports, detects the
 UART type and measures the FIFO. Each port is a terminal, `/dev/ttyuN`, and

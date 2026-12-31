@@ -8,7 +8,8 @@
 #include "callout.h"
 #include "mutex.h"
 #include "sleeplock.h"
-#include "x86.h"
+#include "context.h"
+#include <machine/cpu.h>
 #include "inc/abi.h"
 #include "malloc.h"
 #include "unveil.h"
@@ -86,7 +87,6 @@ static int parked_chan;
 int nextpid = 1;
 extern void fork_trampoline(void);
 static void thread_start(struct proc *p);
-extern void trapret(void);
 
 void pinit(void) {
   int i;
@@ -188,43 +188,6 @@ static void proc_notify(struct proc *p);
 
 // interrupts off
 int cpuid() { return curcpu() - cpus; }
-
-static struct cpu_info *cpu_by_apicid(void) {
-  uint32_t apicid = (uint32_t)lapicid();
-  int i;
-
-  for (i = 0; i < ncpus; i++) {
-    if (cpus[i].apicid == apicid)
-      return &cpus[i];
-  }
-  panic("unknown apicid\n");
-}
-
-// per-cpu state at %gs
-static int percpu_via_gs;
-
-void percpu_attach(void) {
-  struct cpu_info *c = cpu_by_apicid();
-
-  c->self = c;
-  wrmsr(MSR_GS_BASE, (uint64_t)(uintptr_t)c);
-  wrmsr(MSR_KERNEL_GS_BASE, 0);
-  percpu_via_gs = 1;
-}
-
-// interrupts off
-struct cpu_info *curcpu(void) {
-  struct cpu_info *c;
-
-  if (readeflags() & FL_IF)
-    panic("curcpu called with interrupts enabled");
-
-  if (percpu_via_gs) {
-    __asm __volatile("movq %%gs:0, %0" : "=r"(c));
-    return c;
-  }
-  return cpu_by_apicid();
-}
 
 struct proc *proc_self(void) {
   struct cpu_info *c;
@@ -680,19 +643,9 @@ static void pgsignal(struct pgrp *pg, int sig, pid_t sender) {
 // THE THREAD AND THE PROCESS
 
 static int thread_stack(struct proc *p) {
-  char *sp;
-
   if ((p->kstack = kheap_alloc(KSTACKSIZE, PGSIZE, M_WAITOK | M_CANFAIL)) == 0)
     return -1;
-  sp = p->kstack + KSTACKSIZE;
-  sp -= sizeof *p->tf;
-  p->tf = (struct trapframe *)sp;
-  sp -= sizeof(uintptr_t);
-  *((uintptr_t *)sp) = (uintptr_t)trapret;
-  sp -= sizeof *p->context;
-  p->context = (struct context *)sp;
-  memset(p->context, 0, sizeof *p->context);
-  p->context->rip = (uint64_t)fork_trampoline;
+  context_stack(p, fork_trampoline);
   return 0;
 }
 
@@ -711,7 +664,7 @@ static struct proc *thread_alloc(void) {
   p->wakefrom = -1;
   p->cpbase = ticks;
   mtx_init(&p->lock, "proc");
-  fpuclean(&p->fpu);
+  context_clean(p);
   p->state = EMBRYO;
   return p;
 }
@@ -890,11 +843,7 @@ void create_init(void) {
   initprocess = p;
   if ((pr->pgdir = hat_alloc()) == 0)
     panic("create_init: out of memory?");
-  memset(p->tf, 0, sizeof(*p->tf));
-  p->tf->cs = (SEG_UCODE << 3) | DPL_USER;
-  p->tf->ss = (SEG_UDATA << 3) | DPL_USER;
-  p->tf->rflags = FL_IF;
-  p->context->rip = (uint64_t)start_init;
+  context_init_user(p, start_init);
 
   strlcpy(pr->name, "init", sizeof(pr->name));
   pr->cwd = 0;
@@ -954,18 +903,12 @@ pid_t fork(void) {
   memmove(npr->groups, pr->groups, sizeof(npr->groups));
   np->sig_mask = curproc->sig_mask;
   np->sigstk = curproc->sigstk;
-  np->tcb = curproc->tcb;
   memmove(npr->sig_act, pr->sig_act, sizeof(npr->sig_act));
   npr->sigonstack = pr->sigonstack;
   npr->sigcode = pr->sigcode;
   npr->sigcoderet = pr->sigcoderet;
   npr->sigcookie = pr->sigcookie;
-  *np->tf = *curproc->tf;
-  fpusave(&curproc->fpu);
-  np->fpu = curproc->fpu;
-
-  np->tf->rax = 0;
-  np->tf->rflags &= ~FL_CF;
+  context_fork(np, curproc);
 
   npr->cwd = fd_cwd(pr);
 
@@ -1009,12 +952,11 @@ static void thread_undo(struct proc *p) {
 int thread_fork(const struct fnu_thread_start *st, pid_t *tidout) {
   struct proc *p;
   struct process *pr = curproc->p_p;
-  uintptr_t sp = (st->stack & ~(uintptr_t)15) - sizeof(uint64_t);
-  uint64_t zero = 0;
+  uintptr_t sp;
   pid_t tid;
 
   if (st->stack == 0 || st->entry == 0 || st->entry >= USERTOP ||
-      st->stack > USERTOP || copyout(pr->pgdir, sp, &zero, sizeof(zero)) < 0)
+      st->stack > USERTOP || context_thread_stack(pr->pgdir, st, &sp) < 0)
     return FNU_ERR_FAULT;
   if ((p = thread_alloc()) == 0)
     return FNU_ERR_NOMEMORY;
@@ -1032,13 +974,7 @@ int thread_fork(const struct fnu_thread_start *st, pid_t *tidout) {
     thread_undo(p);
     return FNU_ERR_FAULT;
   }
-  *p->tf = *curproc->tf;
-  p->tf->rip = st->entry;
-  p->tf->rdi = st->arg;
-  p->tf->rsp = sp;
-  p->tf->rax = 0;
-  p->tf->rflags = FL_IF;
-  p->tcb = st->tcb;
+  context_thread(p, curproc, st, sp);
   p->sig_mask = curproc->sig_mask;
 
   sched_fork(curproc, p);
@@ -1119,6 +1055,7 @@ void exit(void) {
   mtx_leave(&proctree_lock);
   callout_stop(&pr->ps_realit);
 
+  console_graphics_release(pr->pid);
   fd_closeall(pr, 0);
   fd_reset(pr);
 
@@ -1155,7 +1092,7 @@ void exit(void) {
     q->trapped = 0;
     FOREACH_THREAD(q, t) {
       if (t->tf != 0)
-        t->tf->rflags &= ~FL_TF;
+        context_clear_step(t);
     }
     if (op != 0) {
       orphan_unlink(q);
@@ -1379,27 +1316,19 @@ void scheduler(void) {
     int found = 0;
 
     // one instruction with interrupts open
-    __asm __volatile("sti; pause; cli");
+    cpu_intr_window();
     while (!c->park && (p = sched_chooseproc(c)) != 0) {
       found = 1;
       c->proc = p;
-      tss_kstack(p);
-      hat_switch(p->p_p->pgdir);
-      wrmsr(MSR_FS_BASE, p->tcb);
+      context_activate(p);
       p->state = RUNNING;
       p->priority = p->runpri;
 
-      fpurestore(&p->fpu);
-      if (p->dbactive)
-        dbregs_load(p->dbregs);
-      else if (c->dbloaded)
-        dbregs_clear();
-      c->dbloaded = p->dbactive;
+      context_restore(c, p);
       swtch(&(c->scheduler), p->context);
       // the scheduler's own state: interrupts off
       c->spinlock_intr = 0;
-      fpusave(&p->fpu);
-      hat_switch(kernel_pgdir);
+      context_deactivate(p);
 
       c->proc = 0;
       sched_release(c);
@@ -1416,11 +1345,11 @@ void scheduler(void) {
     if (c->park) {
       // stopped until restarted
       c->started = 0;
-      wbinvd();
+      cpu_cache_flush();
       c->parked = 1;
       wakeup(&parked_chan);
       for (;;)
-        __asm __volatile("cli; hlt");
+        cpu_halt();
     }
     if (!found && !c->resched) {
       c->idle = 1;
@@ -1444,7 +1373,7 @@ void sched(void) {
   if (p->state == RUNNING) {
     panic("sched running");
   }
-  if (readeflags() & FL_IF) {
+  if (cpu_intr_enabled()) {
     panic("sched interruptible");
   }
   spinlock_intr = curcpu()->spinlock_intr;
@@ -1574,7 +1503,7 @@ static void proc_notify(struct proc *p) {
 
   for (i = 0; i < ncpus; i++)
     if (cpus[i].proc == p) {
-      lapic_notify(cpus[i].apicid);
+      cpu_notify(&cpus[i]);
       return;
     }
 }
@@ -2498,7 +2427,7 @@ int signal_take(uint64_t set, struct fnu_siginfo *out, int block) {
 }
 
 static void thread_start(struct proc *p) {
-  curcpu()->spinlock_intr = FL_IF;
+  curcpu()->spinlock_intr = 1;
   mtx_leave(&p->lock);
 }
 
@@ -2526,7 +2455,7 @@ int kthread_create(void (*func)(void *), void *arg, struct proc **newpp,
   p->kfn = func;
   p->kfnarg = arg;
   p->pinned = 0;
-  p->context->rip = (uint64_t)kthreadret;
+  context_entry(p, kthreadret);
   strlcpy(p->p_p->name, name, sizeof(p->p_p->name));
   snprintf(p->p_p->args, sizeof(p->p_p->args), "[%s]", name);
 

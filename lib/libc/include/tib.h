@@ -1,8 +1,8 @@
-// THE THREAD BLOCK: %fs:0 points at itself, tls data just under it
 #ifndef _LIBC_TIB_H_
 #define _LIBC_TIB_H_
 
 #include <sys/types.h>
+#include <abi/tls.h>
 
 struct tib {
 	struct tib *__tib_self;
@@ -18,14 +18,7 @@ struct tib {
 	int	tib_errno;
 };
 
-static inline struct tib *
-__tib_get(void)
-{
-	struct tib *t;
-
-	__asm__ volatile("movq %%fs:0, %0" : "=r"(t));
-	return t;
-}
+static inline struct tib *__tib_get(void) { return fnu_thread_self(); }
 
 #define TIB_GET()	__tib_get()
 #define TIB_INIT(t, tcb, thread) do {					\

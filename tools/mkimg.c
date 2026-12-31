@@ -705,7 +705,7 @@ static void spec_dir(const char *root, const char *rel) {
 static void usage(void) {
   fprintf(stderr,
           "usage: %s [-a] -o OUT -m MBR -e MBR.elf -s STAGE2 -k KERNEL "
-          "-b BOOTX64.EFI [-r RAMDISK] [-u ROOT.ufs] [-R ROOT-UUID] [-w SWAP-MB]\n"
+          "-b EFI_LOADER [-r RAMDISK] [-u ROOT.ufs] [-R ROOT-UUID] [-w SWAP-MB]\n"
           "       %s -S DIR\n       %s -G\n       %s -i UFS [-L label]\n",
           progname, progname, progname, progname);
   exit(1);
@@ -833,7 +833,9 @@ int main(int argc, char **argv) {
   efidir = fat_mkdir(2, "EFI", tm);
   bootdir = fat_mkdir(efidir, "BOOT", tm);
   fnudir = fat_mkdir(2, "fnu", tm);
-  fat_addfile(bootdir, "BOOTX64.EFI", efi, efilen, tm);
+  /* The selected loader supplies the architecture's removable-media name. */
+  const char *efi_name = strrchr(efipath, '/');
+  fat_addfile(bootdir, efi_name ? efi_name + 1 : efipath, efi, efilen, tm);
   fat_addfile(fnudir, "kernel", kernel, kernellen, tm);
   if (ramdisk != 0 && ramdisklen > 0)
     fat_addfile(fnudir, "ramdisk", ramdisk, ramdisklen, tm);

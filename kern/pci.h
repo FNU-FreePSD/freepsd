@@ -3,9 +3,6 @@
 
 #include "inc/types.h"
 
-#define PCI_CONFIG_ADDRESS 0x0cf8
-#define PCI_CONFIG_DATA    0x0cfc
-
 #define PCI_REG_VENDOR_ID      0x00
 #define PCI_REG_DEVICE_ID      0x02
 #define PCI_REG_COMMAND        0x04
@@ -113,6 +110,10 @@ void pci_suspend(void);
 void pci_resume(void);
 int pci_msi_count(const struct pci_device *dev);
 int pci_msix_count(const struct pci_device *dev);
+/* Platform routing and MSI destination. */
+uint32_t pci_msi_address(void);
+int pci_route_intx(const struct pci_device *dev, struct pci_intr *out);
+
 int pci_intr_alloc(const struct pci_device *dev, struct pci_intr *out,
                    int best);
 void pci_intr_release(const struct pci_device *dev, struct pci_intr *in);

@@ -27,7 +27,7 @@ half =  0.5;
  *
  * See ../ld80/k_cosl.c for more details about the polynomial.
  */
-#if defined(__amd64__) || defined(__i386__)
+#ifdef LIBM_SPLIT_LDBL_CONSTANTS
 /* Long double constants are slow on these arches, and broken on i386. */
 static const volatile double
 S1hi = -0.16666666666666666,		/* -0x15555555555555.0p-55 */

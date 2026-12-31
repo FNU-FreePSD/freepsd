@@ -1,8 +1,8 @@
 # ACPI
 
-The ACPI code is in `kern/acpi/`. It reads the firmware's tables, runs the
+The ACPI code is in `kern/arch/x86_64/acpi/`. It reads the firmware's tables, runs the
 AML in them and handles the events the machine sends. SMBIOS is read by
-`kern/smbios.c` and the sensors are in `kern/sensors.c`.
+`kern/arch/x86_64/smbios.c` and the sensors are in `kern/sensors.c`.
 
 ## Boot
 
@@ -142,7 +142,7 @@ Linux swsusp, so it works on any disk the block layer has.
 
 `acpi_poweroff_prepare` calls `_PTS(5)` and `\_SI._SST(0)` and disables the
 GPEs. `acpi_poweroff` then writes the sleep type and enable bit. The FADT
-reset register is one of the reset methods in `kern/shutdown.c`.
+reset register is one of the reset methods in `kern/arch/x86_64/shutdown.c`.
 
 ## Missing
 

@@ -25,7 +25,7 @@
  *
  * See k_cosl.c for more details about the polynomial.
  */
-#if defined(__amd64__) || defined(__i386__)
+#ifdef LIBM_SPLIT_LDBL_CONSTANTS
 /* Long double constants are slow on these arches, and broken on i386. */
 static const volatile double
 T3hi =  0.33333333333333331,		/*  0x15555555555555.0p-54 */

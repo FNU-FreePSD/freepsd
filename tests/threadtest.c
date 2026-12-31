@@ -1,6 +1,7 @@
 // C11 THREADS
 #include <errno.h>
 #include <stdio.h>
+#include <sys/param.h>
 #include <stdlib.h>
 #include <string.h>
 #include <threads.h>
@@ -122,17 +123,17 @@ static int mapper(void *arg) {
 
   (void)arg;
   for (i = 0; i < 500; i++) {
-    char *m = mmap(NULL, 8 * 4096, PROT_READ | PROT_WRITE,
+    char *m = mmap(NULL, 8 * PAGE_SIZE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANON, -1, 0);
 
     if (m == MAP_FAILED)
       return 0;
     for (k = 0; k < 8; k++)
-      m[k * 4096] = (char)(i + k);
+      m[k * PAGE_SIZE] = (char)(i + k);
     for (k = 0; k < 8; k++)
-      if (m[k * 4096] != (char)(i + k))
+      if (m[k * PAGE_SIZE] != (char)(i + k))
         ok = 0;
-    munmap(m, 8 * 4096);
+    munmap(m, 8 * PAGE_SIZE);
   }
   return ok;
 }

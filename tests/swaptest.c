@@ -1,10 +1,11 @@
 #include <stdio.h>
+#include <sys/param.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 
-#define PAGE 4096
+#define PAGE PAGE_SIZE
 
 static long long quad(const char *name) {
   long long v = 0;

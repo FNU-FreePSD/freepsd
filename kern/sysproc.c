@@ -18,7 +18,7 @@
 #include "unveil.h"
 #include "vfs.h"
 #include "blockdev.h"
-#include "x86.h"
+#include "context.h"
 
 int sys_info(struct proc *p, const register_t *uap, register_t *retval __unused) {
   struct fnu_info inf;
@@ -171,14 +171,7 @@ int sys_thread_exit(struct proc *p, const register_t *uap, register_t *retval __
 }
 
 int sys_thread_tcb(struct proc *p, const register_t *uap, register_t *retval __unused) {
-  uint64_t tcb;
-
-  tcb = uap[0];
-  if (tcb >= (1ull << 47))
-    return FNU_ERR_INVALID;
-  p->tcb = tcb;
-  wrmsr(MSR_FS_BASE, tcb);
-  return 0;
+  return context_set_tcb(p, uap[0]);
 }
 
 int sys_thread_yield(struct proc *p __unused, const register_t *uap __unused, register_t *retval __unused) {

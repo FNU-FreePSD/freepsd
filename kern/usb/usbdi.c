@@ -7,7 +7,7 @@
 #include "mutex.h"
 #include "sleeplock.h"
 #include "usbdi.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 static const struct usb_driver **drivers;
 static int ndrivers;
@@ -824,7 +824,7 @@ void usbd_free_device(struct usb_device *dev) {
 static int nowake;
 
 void usb_pause_ms(uint ms) {
-  if (curproc == 0 || !(readeflags() & FL_IF)) {
+  if (curproc == 0 || !cpu_intr_enabled()) {
     delay_ms(ms);
     return;
   }

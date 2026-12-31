@@ -11,7 +11,7 @@
 #include "sleeplock.h"
 #include "trap.h"
 #include "usbdi.h"
-#include "x86.h"
+#include <machine/cpu.h>
 #include "xhcireg.h"
 
 #define CMD_TIMEOUT_MS 500
@@ -159,16 +159,16 @@ static uint64_t ring_push(struct xhci_ring *r, uint64_t params, uint32_t status,
 
   t->params = params;
   t->status = status;
-  mb();
+  cpu_barrier();
   t->control = control | (r->cycle ? XHCI_TRB_CYCLE : 0);
-  mb();
+  cpu_barrier();
 
   r->idx++;
   if (r->idx == XHCI_RING_TRBS - 1) {
     struct xhci_trb *l = &r->trb[r->idx];
     l->control = XHCI_TRB_TYPE(XHCI_TRB_LINK) | XHCI_TRB_TC |
                  (r->cycle ? XHCI_TRB_CYCLE : 0);
-    mb();
+    cpu_barrier();
     r->idx = 0;
     r->cycle ^= 1;
   }
@@ -219,7 +219,7 @@ static int ring_covers(const struct xhci_ring *r, uint32_t lo, uint32_t hi,
 }
 
 static void doorbell(struct xhci_softc *sc, uint32_t slot, uint32_t target) {
-  mb();
+  cpu_barrier();
   wr4(sc->dbl, XHCI_DOORBELL(slot), target);
   (void)rd4(sc->dbl, XHCI_DOORBELL(slot));
 }
@@ -362,7 +362,7 @@ static void events_drain(struct xhci_softc *sc) {
 
     if (((t->control & XHCI_TRB_CYCLE) != 0) != (sc->evt_cycle != 0))
       break;
-    mb();
+    cpu_barrier();
     e = *t;
     sc->evt_idx++;
     if (sc->evt_idx == XHCI_RING_TRBS) {
@@ -394,7 +394,7 @@ static int wait_flag(struct xhci_softc *sc, volatile int *flag, int ms) {
   uint64_t deadline = ticks + (uint64_t)ms * HZ / 1000 + 1;
   int i;
 
-  if (curproc == 0 || (readeflags() & FL_IF) == 0) {
+  if (curproc == 0 || !cpu_intr_enabled()) {
     for (i = 0; i < ms * 10; i++) {
       mtx_enter(&sc->lock);
       events_drain(sc);
@@ -425,7 +425,7 @@ static int wait_flag(struct xhci_softc *sc, volatile int *flag, int ms) {
 static int command(struct xhci_softc *sc, uint64_t params, uint32_t status,
                    uint32_t control) {
   uint32_t code;
-  int r, locked = curproc != 0 && (readeflags() & FL_IF) != 0;
+  int r, locked = curproc != 0 && cpu_intr_enabled() != 0;
 
   if (locked)
     acquiresleep(&sc->cmdlock);

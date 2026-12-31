@@ -27,12 +27,7 @@
 static void SHA512Pad(SHA2_CTX *);
 
 #ifndef SHA512_SMALL
-#if defined(__aarch64__)
-#define HAVE_SHA512_BLOCK
-#elif defined(__amd64__)
-#define HAVE_SHA512_BLOCK
-#define HAVE_SHA512_BLOCK_GENERIC
-#endif
+#include <sha2_arch.h>
 #endif
 
 static inline void

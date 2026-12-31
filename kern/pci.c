@@ -1,80 +1,7 @@
 #include "pci.h"
-#include "acpi.h"
 #include "defs.h"
 #include "proc.h"
 #include "malloc.h"
-#include "trap.h"
-#include "x86.h"
-
-static struct mutex pci_cfg = MUTEX_INITIALIZER("pci");
-static int cfg_locking;
-
-void pci_lock_enable(void) { cfg_locking = 1; }
-
-static void cfg_lock(void) {
-  if (cfg_locking)
-    mtx_enter(&pci_cfg);
-}
-
-static void cfg_unlock(void) {
-  if (cfg_locking)
-    mtx_leave(&pci_cfg);
-}
-
-#define CFG_ADDR(bus, dev, func, offset)                                       \
-  (0x80000000U | ((bus) << 16) | ((dev) << 11) | ((func) << 8) |               \
-   ((offset) & 0xfc))
-
-uint32_t pci_read32(uint bus, uint dev, uint func, uint offset) {
-  uint32_t v;
-
-  cfg_lock();
-  outl(PCI_CONFIG_ADDRESS, CFG_ADDR(bus, dev, func, offset));
-  v = inl(PCI_CONFIG_DATA);
-  cfg_unlock();
-  return v;
-}
-
-uint16_t pci_read16(uint bus, uint dev, uint func, uint offset) {
-  uint16_t v;
-
-  cfg_lock();
-  outl(PCI_CONFIG_ADDRESS, CFG_ADDR(bus, dev, func, offset));
-  v = inw(PCI_CONFIG_DATA + (offset & 2));
-  cfg_unlock();
-  return v;
-}
-
-uint8_t pci_read8(uint bus, uint dev, uint func, uint offset) {
-  uint8_t v;
-
-  cfg_lock();
-  outl(PCI_CONFIG_ADDRESS, CFG_ADDR(bus, dev, func, offset));
-  v = inb(PCI_CONFIG_DATA + (offset & 3));
-  cfg_unlock();
-  return v;
-}
-
-void pci_write32(uint bus, uint dev, uint func, uint offset, uint32_t value) {
-  cfg_lock();
-  outl(PCI_CONFIG_ADDRESS, CFG_ADDR(bus, dev, func, offset));
-  outl(PCI_CONFIG_DATA, value);
-  cfg_unlock();
-}
-
-void pci_write16(uint bus, uint dev, uint func, uint offset, uint16_t value) {
-  cfg_lock();
-  outl(PCI_CONFIG_ADDRESS, CFG_ADDR(bus, dev, func, offset));
-  outw(PCI_CONFIG_DATA + (offset & 2), value);
-  cfg_unlock();
-}
-
-void pci_write8(uint bus, uint dev, uint func, uint offset, uint8_t value) {
-  cfg_lock();
-  outl(PCI_CONFIG_ADDRESS, CFG_ADDR(bus, dev, func, offset));
-  outb(PCI_CONFIG_DATA + (offset & 3), value);
-  cfg_unlock();
-}
 
 void pci_read_bars(uint bus, uint dev, uint func, struct pci_device *out) {
   uint32_t cmd = pci_read32(bus, dev, func, PCI_REG_COMMAND);
@@ -244,8 +171,6 @@ void pci_disable_bus_master(const struct pci_device *dev) {
 
 // MESSAGE SIGNALLED INTERRUPTS
 
-#define MSI_ADDR_BASE 0xfee00000u
-
 #define MSI_CTL_ENABLE 0x0001
 #define MSI_CTL_MMC(x) (((x) >> 1) & 7)
 #define MSI_CTL_MME(x) (((x) & 7) << 4)
@@ -303,10 +228,6 @@ int pci_msix_count(const struct pci_device *dev) {
   return MSIX_CTL_TABLE_SIZE(ctl);
 }
 
-static uint32_t msi_address(void) {
-  return MSI_ADDR_BASE | ((cpus[0].apicid & 0xff) << 12);
-}
-
 static int msix_setup(const struct pci_device *dev, int cap, int vector) {
   volatile uint32_t *entry;
   uint32_t table;
@@ -326,7 +247,7 @@ static int msix_setup(const struct pci_device *dev, int cap, int vector) {
   pci_write16(dev->bus, dev->device, dev->function, cap + 2,
               ctl | MSIX_CTL_ENABLE | MSIX_CTL_FUNC_MASK);
 
-  entry[0] = msi_address();
+  entry[0] = pci_msi_address();
   entry[1] = 0;
   entry[2] = (uint32_t)vector;
   entry[3] = 0;
@@ -344,7 +265,7 @@ static int msi_setup(const struct pci_device *dev, int cap, int vector) {
   int data_off = wide ? cap + 12 : cap + 8;
   int mask_off = wide ? cap + 16 : cap + 12;
 
-  pci_write32(dev->bus, dev->device, dev->function, cap + 4, msi_address());
+  pci_write32(dev->bus, dev->device, dev->function, cap + 4, pci_msi_address());
   if (wide)
     pci_write32(dev->bus, dev->device, dev->function, cap + 8, 0);
   pci_write16(dev->bus, dev->device, dev->function, data_off,
@@ -430,26 +351,11 @@ int pci_intr_alloc(const struct pci_device *dev, struct pci_intr *out,
     }
   }
 
-  {
-    int pin = pci_read8(dev->bus, dev->device, dev->function, PCI_REG_INTERRUPT_PIN);
-    int intin, level = 1, low = 1;
-
-    if (pin >= 1 && pin <= 4 &&
-        acpi_pci_route(dev->bus, dev->device, pin - 1, &intin, &level, &low) == 0)
-      out->irq = intin;
-    else if (pin >= 1 && pin <= 4 &&
-             mp_pci_route(dev->bus, dev->device, pin - 1, &intin, &level, &low) == 0)
-      out->irq = intin;
-    else if (dev->irq != 0 && dev->irq < 16)
-      out->irq = dev->irq;
-    else
-      return -1;
-    if ((out->vector = ioapic_gsi_vector(out->irq, 0, level, low)) < 0)
-      return -1;
-    intx_disable(dev, 0);
-    out->kind = PCI_INTR_INTX;
-    return 0;
-  }
+  if (pci_route_intx(dev, out) < 0)
+    return -1;
+  intx_disable(dev, 0);
+  out->kind = PCI_INTR_INTX;
+  return 0;
 }
 
 void pci_intr_release(const struct pci_device *dev, struct pci_intr *in) {

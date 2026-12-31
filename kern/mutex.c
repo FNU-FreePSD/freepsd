@@ -1,10 +1,9 @@
 // MUTEX
 
 #include "defs.h"
-#include "mmu.h"
 #include "proc.h"
 #include "sched.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 #define SPIN_SECONDS 5
 #define SPIN_TURNS (1ull << 30)
@@ -36,19 +35,19 @@ void mtx_enter(struct mutex *m) {
   if (m->owner == self())
     panic("mtx_enter: %s already held", m->name);
   if (cas(&m->owner, 0, self()) != 0) {
-    uint64_t hz = delay_tsc_hz(), start = hz != 0 ? rdtsc() : 0, turns = 0;
+    uint64_t hz = cpu_counter_hz(), start = hz != 0 ? cpu_counter() : 0, turns = 0;
 
     do {
       while (m->owner != 0) {
-        __asm __volatile("pause");
+        cpu_relax();
         if ((++turns & 0xfff) == 0 &&
-            (hz != 0 ? rdtsc() - start > hz * SPIN_SECONDS
+            (hz != 0 ? cpu_counter() - start > hz * SPIN_SECONDS
                      : turns > SPIN_TURNS))
           stuck(m);
       }
     } while (cas(&m->owner, 0, self()) != 0);
   }
-  mb();
+  cpu_barrier();
   m->pc = (ulong)__builtin_return_address(0);
 }
 
@@ -60,7 +59,7 @@ int mtx_enter_try(struct mutex *m) {
     spinlock_exit();
     return 0;
   }
-  mb();
+  cpu_barrier();
   m->pc = (ulong)__builtin_return_address(0);
   return 1;
 }
@@ -68,8 +67,8 @@ int mtx_enter_try(struct mutex *m) {
 void mtx_leave(struct mutex *m) {
   if (m->owner != self())
     panic("mtx_leave: %s not held", m->name);
-  mb();
-  __asm __volatile("movq $0, %0" : "+m"(m->owner) :);
+  cpu_barrier();
+  __atomic_store_n(&m->owner, 0, __ATOMIC_RELEASE);
   spinlock_exit();
 }
 
@@ -85,19 +84,16 @@ int mtx_owned(struct mutex *m) {
 int mtx_locked(struct mutex *m) { return m->owner != 0; }
 
 void spinlock_enter(void) {
-  int eflags;
-
-  eflags = readeflags();
-  cli();
+  int enabled = cpu_intr_disable();
   if (curcpu()->spinlock_count == 0)
-    curcpu()->spinlock_intr = eflags & FL_IF;
+    curcpu()->spinlock_intr = enabled;
   curcpu()->spinlock_count += 1;
 }
 
 void spinlock_exit(void) {
   struct cpu_info *c;
 
-  if (readeflags() & FL_IF)
+  if (cpu_intr_enabled())
     panic("spinlock_exit - interruptible");
   c = curcpu();
   if (--c->spinlock_count < 0)
@@ -106,6 +102,6 @@ void spinlock_exit(void) {
     if (c->notifying)
       sched_notify_flush(c);
     if (c->spinlock_intr)
-      sti();
+      cpu_intr_enable();
   }
 }

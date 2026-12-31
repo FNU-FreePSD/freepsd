@@ -4,7 +4,7 @@
 #include "param.h"
 #include "proc.h"
 #include "sched.h"
-#include "x86.h"
+#include "context.h"
 #include "inc/abi.h"
 
 struct schedq {
@@ -182,7 +182,7 @@ void sched_notify_flush(struct cpu_info *c) {
   for (w = 0; w < MAXCPU / 64; w++)
     for (m = c->notify[w], c->notify[w] = 0; m != 0; m &= m - 1) {
       b = __builtin_ctzll(m);
-      lapic_notify(cpus[w * 64 + b].apicid);
+      cpu_notify(&cpus[w * 64 + b]);
     }
 }
 
@@ -652,43 +652,10 @@ void sched_loadavg(uint32_t out[3]) {
     out[i] = __atomic_load_n(&loadavg[i], __ATOMIC_RELAXED);
 }
 
-// TOPOLOGY
-static int log2up(uint32_t n) {
-  int s = 0;
-
-  while ((1u << s) < n)
-    s++;
-  return s;
-}
-
-static int smt_shift(void) {
-  uint32_t a, b, c, d, max, emax, logical, vendor;
-
-  cpuid_count(0, 0, &max, &vendor, &c, &d);
-  if (max >= 0xb) {
-    cpuid_count(0xb, 0, &a, &b, &c, &d);
-    if ((b & 0xffff) != 0 && ((c >> 8) & 0xff) == 1)
-      return (int)(a & 0x1f);
-  }
-  cpuid_count(0x80000000, 0, &emax, &b, &c, &d);
-  // AuthenticAMD, HygonGenuine
-  if (emax >= 0x8000001e && (vendor == 0x68747541 || vendor == 0x6f677948)) {
-    cpuid_count(0x8000001e, 0, &a, &b, &c, &d);
-    return log2up(((b >> 8) & 0xff) + 1);
-  }
-  cpuid_count(1, 0, &a, &b, &c, &d);
-  if (!(d & (1u << 28)))
-    return 0;
-  logical = (b >> 16) & 0xff;
-  if (max >= 4) {
-    cpuid_count(4, 0, &a, &b, &c, &d);
-    logical /= ((a >> 26) & 0x3f) + 1;
-  }
-  return log2up(logical);
-}
-
 void sched_init(void) {
-  int i, j, shift = smt_shift(), *last;
+  int i, j, *last;
+
+  cpu_topology_init();
 
   sq = malloc(sizeof(*sq) * (size_t)ncpus, M_DEVBUF, M_WAITOK | M_ZERO);
   corefirst = malloc(sizeof(int) * (size_t)ncpus, M_DEVBUF, M_WAITOK);
@@ -698,7 +665,7 @@ void sched_init(void) {
     mtx_init(&sq[i].lock, "schedq");
     sq[i].sibling = -1;
     for (j = 0; j < ncores; j++)
-      if (cpus[corefirst[j]].apicid >> shift == cpus[i].apicid >> shift)
+      if (cpu_same_core(&cpus[corefirst[j]], &cpus[i]))
         break;
     if (j == ncores) {
       corefirst[ncores++] = i;

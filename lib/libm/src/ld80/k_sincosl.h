@@ -12,7 +12,7 @@
  * k_sinl.c and k_cosl.c merged by Steven G. Kargl
  */
 
-#if defined(__amd64__) || defined(__i386__)
+#ifdef LIBM_SPLIT_LDBL_CONSTANTS
 /* Long double constants are slow on these arches, and broken on i386. */
 static const volatile double
 C1hi = 0.041666666666666664,		/*  0x15555555555555.0p-57 */

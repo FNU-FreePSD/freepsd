@@ -9,6 +9,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
+#include <trace_mach.h>
 #include <fnu/sys.h>
 #include <sys/syscall.h>
 #include "inc/syscall.h"
@@ -106,8 +107,7 @@ int main(int argc, char **argv) {
   }
   if (bp != 0) {
     memset(&db, 0, sizeof(db));
-    db.dr[0] = bp;
-    db.dr[7] = 0x1 | (0x3 << 16) | (0x3 << 18);
+    trace_watch(&db, bp);
     if (ptrace(FNU_PT_SETDBREGS, pid, (uintptr_t)&db, 0) < 0)
       warn("FNU_PT_SETDBREGS");
   }
@@ -117,9 +117,8 @@ int main(int argc, char **argv) {
       warn("FNU_PT_GETREGS");
       break;
     }
-    word = ptrace(FNU_PT_READ_D, pid, (uintptr_t)regs.rip, 0);
-    printf("%d: rip %llx  rsp %llx  rax %llx  [rip] %llx\n", i, regs.rip, regs.rsp,
-           regs.rax, word);
+    word = ptrace(FNU_PT_READ_D, pid, trace_pc(&regs), 0);
+    trace_print_step(i, &regs, word);
     if (ptrace(FNU_PT_STEP, pid, FNU_PT_CONTINUE_HERE, 0) < 0) {
       warn("FNU_PT_STEP");
       break;
@@ -150,16 +149,11 @@ int main(int argc, char **argv) {
     switch (st.pe_report_event) {
     case FNU_PTRACE_SCE:
       ptrace(FNU_PT_GETREGS, got, (uintptr_t)&regs, 0);
-      if (callname((int)regs.rax) != 0)
-        printf("trace: %d %s(%llx, %llx, %llx)", got, callname((int)regs.rax),
-               regs.rdi, regs.rsi, regs.rdx);
-      else
-        printf("trace: %d syscall %ld(%llx, %llx, %llx)", got, (long)regs.rax,
-               regs.rdi, regs.rsi, regs.rdx);
+      trace_print_call(got, &regs, callname(trace_callno(&regs)));
       break;
     case FNU_PTRACE_SCX:
       ptrace(FNU_PT_GETREGS, got, (uintptr_t)&regs, 0);
-      printf(" = %ld\n", (long)regs.rax);
+      printf(" = %ld\n", trace_result(&regs));
       break;
     case FNU_PTRACE_FORK:
       printf("trace: %d forked, the other side is %d\n", got,
@@ -173,8 +167,7 @@ int main(int argc, char **argv) {
     case FNU_PTRACE_HWBP:
       ptrace(FNU_PT_GETREGS, got, (uintptr_t)&regs, 0);
       ptrace(FNU_PT_GETDBREGS, got, (uintptr_t)&db, 0);
-      printf("trace: %d touched %llx at rip %llx (dr6 %llx)\n", got, bp,
-             regs.rip, db.dr[6]);
+      trace_print_watch(got, bp, &regs, &db);
       break;
     default:
       printf("trace: %d trap\n", got);

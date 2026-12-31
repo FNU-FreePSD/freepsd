@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <sys/param.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -18,9 +19,11 @@ static void check(int ok, const char *what) {
   }
 }
 
+#include <mmap_mach.h>
+
 int main(int argc, char **argv) {
   const char *path = argc > 1 ? argv[1] : "/tmp/mmapfile";
-  char buf[8192], *shared, *private, *ro;
+  char buf[2 * PAGE_SIZE], *shared, *private, *ro;
   int e;
   int fd, i, pid, n;
 
@@ -39,15 +42,15 @@ int main(int argc, char **argv) {
   shared = mmap(0, sizeof(buf), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   check(shared != MAP_FAILED, "map shared");
   shared[100] = 'X';
-  shared[5000] = 'Y';
-  check(ro[100] == 'X' && ro[5000] == 'Y', "the second mapping sees the shared write");
+  shared[PAGE_SIZE + 904] = 'Y';
+  check(ro[100] == 'X' && ro[PAGE_SIZE + 904] == 'Y', "the second mapping sees the shared write");
 
   private = mmap(0, sizeof(buf), PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
   check(private != MAP_FAILED, "map private");
   check(private[100] == 'X', "private mapping starts as the file is");
   private[100] = 'Z';
-  private[7000] = 'Q';
-  check(shared[100] == 'X' && shared[7000] == buf[7000], "private write stays private");
+  private[PAGE_SIZE + 2904] = 'Q';
+  check(shared[100] == 'X' && shared[PAGE_SIZE + 2904] == buf[PAGE_SIZE + 2904], "private write stays private");
   check(private[100] == 'Z', "private write is seen by its writer");
 
   if ((pid = fork()) == 0) {
@@ -66,8 +69,8 @@ int main(int argc, char **argv) {
   check(msync(shared, sizeof(buf), MS_SYNC) == 0, "msync");
   lseek(fd, 0, SEEK_SET);
   n = (int)read(fd, buf, sizeof(buf));
-  check(n == (int)sizeof(buf) && buf[100] == 'X' && buf[5000] == 'Y' && buf[200] == 'C' &&
-        buf[7000] != 'Q', "the file holds the shared writes and not the private ones");
+  check(n == (int)sizeof(buf) && buf[100] == 'X' && buf[PAGE_SIZE + 904] == 'Y' && buf[200] == 'C' &&
+        buf[PAGE_SIZE + 2904] != 'Q', "the file holds the shared writes and not the private ones");
 
   check(munmap(private, sizeof(buf)) == 0, "unmap private");
   check(munmap(shared, sizeof(buf)) == 0, "unmap shared");
@@ -79,17 +82,7 @@ int main(int argc, char **argv) {
     check(n == (int)sizeof(buf) && buf[100] == 'X' && buf[200] == 'C', "the file after unmapping");
     close(fd);
   }
-  check(mmap((void *)(0x800000000000UL - 4096), 8192, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED,
-        "no mapping runs past the user's half");
-  check(mmap((void *)0xffff800000000000UL, 4096, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED,
-        "no mapping lands in the kernel's half");
-  check(mmap((void *)0xffffffff80000000UL, 4096, PROT_READ,
-             MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED,
-        "nor on the kernel's text");
-  check(munmap((void *)0xffff800000000000UL, 4096) != 0,
-        "nor is the kernel's half unmapped");
+  check_address_limits();
   unlink(path);
   printf("mmaptest: %s\n", bad ? "FAILED" : "ok");
   exit(bad != 0);

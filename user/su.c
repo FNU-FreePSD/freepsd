@@ -37,6 +37,7 @@ static void usage(void) {
 
 int main(int argc, char **argv) {
   char password[CRYPT_PASSWORD_MAX];
+  char caller_buf[_PW_BUF_LEN];
   char *shargv[MAXSHARGS], name0[PATH_MAX + 1];
   struct passwd me, target, *found;
   const char *want = "root", *altshell = 0;
@@ -81,11 +82,14 @@ int main(int argc, char **argv) {
     want = argv[i++];
 
   caller = (uint)getuid();
-  if ((found = getpwuid(caller)) == 0) {
+  // Keep the caller's strings across the lookup of the target account.
+  int error = getpwuid_r(caller, &me, caller_buf, sizeof(caller_buf), &found);
+  if (error != 0)
+    errx(1, "getpwuid: %s", strerror(error));
+  if (found == 0) {
     dprintf(2, "su: no account owns uid %d\n", caller);
     exit(1);
   }
-  me = *found;
   if ((found = getpwnam(want)) == 0) {
     dprintf(2, "su: unknown login %s\n", want);
     exit(1);
@@ -131,25 +135,27 @@ int main(int argc, char **argv) {
   else
     path = target.pw_shell[0] != 0 ? target.pw_shell : "/usr/bin/sh";
 
+  if (!asme) {
+    const char *home = target.pw_dir[0] != 0 ? target.pw_dir : "/";
+
+    // Check access as the target user, after dropping privileges.
+    if (chdir(home) < 0) {
+      warn("%s", home);
+      if (chdir("/") < 0)
+        err(1, "/");
+      home = "/";
+    }
+    setenv("USER", target.pw_name, 1);
+    setenv("LOGNAME", target.pw_name, 1);
+    setenv("HOME", home, 1);
+    setenv("SHELL", path, 1);
+    setenv("ENV", "$HOME/.shrc", 1);
+  }
   if (asthem) {
     const char *term = getenv("TERM");
 
-    setenv("USER", target.pw_name, 1);
-    setenv("LOGNAME", target.pw_name, 1);
-    setenv("HOME", target.pw_dir[0] != 0 ? target.pw_dir : "/", 1);
-    setenv("SHELL", path, 1);
     setenv("PATH", "/usr/bin:/bin", 1);
     setenv("TERM", term != 0 ? term : "vt100", 1);
-    if (target.pw_dir[0] != 0 && chdir(target.pw_dir) < 0) {
-      printf("No home directory %s!\n", target.pw_dir);
-      printf("Logging in with home = \"/\".\n");
-      chdir("/");
-    }
-  } else if (!asme) {
-    setenv("USER", target.pw_name, 1);
-    setenv("LOGNAME", target.pw_name, 1);
-    setenv("HOME", target.pw_dir[0] != 0 ? target.pw_dir : "/", 1);
-    setenv("SHELL", path, 1);
   }
 
   strlcpy(name0 + 1, basename(path), sizeof(name0) - 1);

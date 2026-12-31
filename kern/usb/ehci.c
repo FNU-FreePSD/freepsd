@@ -8,7 +8,7 @@
 #include "proc.h"
 #include "mutex.h"
 #include "usbdi.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 #define EHCI_FLSIZE 1024
 #define EHCI_IPOLLRATES 8
@@ -127,7 +127,7 @@ static void async_link(struct ehci_softc *sc, struct ehci_pipe *ep) {
   ep->next = sc->async_first;
   sc->async_first = ep;
   ep->qh.link = sc->async->link;
-  mb();
+  cpu_barrier();
   sc->async->link = ep->phys | EHCI_LINK_QH;
 }
 
@@ -137,7 +137,7 @@ static void intr_link(struct ehci_softc *sc, struct ehci_pipe *ep) {
   ep->next = sc->intr_first[ep->islot];
   sc->intr_first[ep->islot] = ep;
   ep->qh.link = head->link;
-  mb();
+  cpu_barrier();
   head->link = ep->phys | EHCI_LINK_QH;
 }
 
@@ -152,7 +152,7 @@ static void list_unlink(struct ehci_pipe **first, struct ehci_qh *head,
     return;
   *pp = ep->next;
   prev->link = ep->qh.link;
-  mb();
+  cpu_barrier();
 }
 
 // doorbell by interrupt; polled where nobody may sleep
@@ -221,7 +221,7 @@ static void qtd_fill(struct ehci_pipe *ep, int i, uint32_t next, uint32_t alt,
   }
   q->buffer[0] = buf;
   ep->qlen[i] = len;
-  mb();
+  cpu_barrier();
   q->status = EHCI_QTD_ACTIVE | EHCI_QTD_SET_CERR(3) | EHCI_QTD_SET_PID(pid) |
               EHCI_QTD_SET_BYTES(len) | (toggle ? EHCI_QTD_TOGGLE : 0) |
               EHCI_QTD_IOC;
@@ -233,9 +233,9 @@ static void qh_start(struct ehci_pipe *ep) {
   qh->curqtd = 0;
   qh->ovl.altnext = EHCI_LINK_TERMINATE;
   qh->ovl.status = 0;
-  mb();
+  cpu_barrier();
   qh->ovl.next = qtd_phys(ep, 0);
-  mb();
+  cpu_barrier();
   ep->xacterrs = 0;
   active_add(ep->sc, ep);
 }
@@ -331,7 +331,7 @@ static int xact_retry(struct ehci_pipe *ep) {
     return 0;
   s = (s & ~(uint32_t)EHCI_QTD_HALTED) | EHCI_QTD_ACTIVE | EHCI_QTD_SET_CERR(3);
   ep->qtd[i].status = s;
-  mb();
+  cpu_barrier();
   ep->qh.ovl.status = s;
   return 1;
 }
@@ -423,7 +423,7 @@ static int wait_flag(struct ehci_softc *sc, volatile int *flag, int ms) {
   uint64_t deadline = ticks + (uint64_t)ms * HZ / 1000 + 1;
   int i;
 
-  if (curproc == 0 || (readeflags() & FL_IF) == 0) {
+  if (curproc == 0 || !cpu_intr_enabled()) {
     for (i = 0; i < ms * 10; i++) {
       mtx_enter(&sc->lock);
       service_locked(sc);
@@ -463,7 +463,7 @@ static void abort_pipe(struct ehci_softc *sc, struct ehci_pipe *ep) {
   for (i = 0; i < ep->nqtd; i++)
     ep->qtd[i].status = (ep->qtd[i].status & ~EHCI_QTD_ACTIVE) | EHCI_QTD_HALTED;
   ep->qh.ovl.status = (ep->qh.ovl.status & ~EHCI_QTD_ACTIVE) | EHCI_QTD_HALTED;
-  mb();
+  cpu_barrier();
   if (ep->type != UE_INTERRUPT) {
     async_sync(sc);
   } else {
@@ -849,7 +849,7 @@ static int ehci_transfer(struct usb_pipe *pipe, int len, int ms) {
 static void frame_insert(struct ehci_softc *sc, int frame, uint32_t *link,
                          uint32_t self) {
   *link = sc->flist[frame];
-  mb();
+  cpu_barrier();
   sc->flist[frame] = self;
 }
 
@@ -861,7 +861,7 @@ static void frame_remove(struct ehci_softc *sc, int frame, uint32_t self) {
     if (EHCI_LINK_ADDR(*pp) == EHCI_LINK_ADDR(self)) {
       volatile uint32_t *elem = (volatile uint32_t *)P2V((uintptr_t)EHCI_LINK_ADDR(*pp));
       *pp = *elem;
-      mb();
+      cpu_barrier();
       return;
     }
     pp = (volatile uint32_t *)P2V((uintptr_t)EHCI_LINK_ADDR(*pp));
@@ -944,7 +944,7 @@ static void isoc_arm(struct ehci_softc *sc, struct ehci_pipe *ep, int i) {
                     EHCI_ITD_SET_DADDR(dev->address);
     itd->bufr[1] |= EHCI_ITD_SET_MAXPKT(p->maxp) | (in ? EHCI_ITD_DIR_IN : 0);
     itd->bufr[2] |= EHCI_ITD_SET_MULTI(p->burst + 1);
-    mb();
+    cpu_barrier();
     frame_insert(sc, frame, (uint32_t *)&itd->next, desc_self(ep, i));
   } else {
     struct ehci_sitd *sitd = (struct ehci_sitd *)ep->isoc + i;
@@ -975,9 +975,9 @@ static void isoc_arm(struct ehci_softc *sc, struct ehci_pipe *ep, int i) {
     sitd->buffer[0] = buf;
     sitd->buffer[1] = ((buf & ~0xfffu) + PGSIZE) | tp;
     sitd->back = EHCI_LINK_TERMINATE;
-    mb();
+    cpu_barrier();
     sitd->trans = EHCI_SITD_ACTIVE | EHCI_SITD_SET_LEN(p->seglen) | EHCI_SITD_IOC;
-    mb();
+    cpu_barrier();
     frame_insert(sc, frame, (uint32_t *)&sitd->next, desc_self(ep, i));
   }
 }

@@ -281,7 +281,7 @@ static int em_transmit(struct ifnet *ifp, const void *frame, uint length) {
     d->lower.data = length | E1000_TXD_CMD_EOP | E1000_TXD_CMD_IFCS | E1000_TXD_CMD_RS;
     d->upper.data = 0;
   }
-  mb();
+  cpu_barrier();
   sc->tx_prod = (i + 1) % EM_NTXD;
   sc->tx_free--;
   E1000_WRITE_REG(&sc->hw, E1000_TDT(0), sc->tx_prod);
@@ -320,7 +320,7 @@ static void em_rxeof(struct em_softc *sc) {
 
     if (good && len > 0)
       if_input(&sc->ifnet, sc->rxbuf[i], len);
-    mb();
+    cpu_barrier();
     E1000_WRITE_REG(&sc->hw, E1000_RDT(0), i);
     sc->rx_cons = (i + 1) % EM_NRXD;
   }

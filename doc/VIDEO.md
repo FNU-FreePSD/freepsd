@@ -20,10 +20,10 @@ is the session's terminal.
 
 ## Framebuffer
 
-- BIOS: `boot/video.c` reads the EDID and picks the VBE mode closest to the
+- BIOS: `boot/arch/x86_64/video.c` reads the EDID and picks the VBE mode closest to the
   panel's native size, or 1024x768 if there is no EDID. `VBE_WIDTH` and
   `VBE_HEIGHT` force a size. Under QEMU the DISPI registers take any size.
-- UEFI: `boot/uefi/video.c` does the same with GOP.
+- UEFI: `boot/arch/x86_64/uefi/video.c` does the same with GOP.
 - coreboot: the framebuffer from the coreboot table.
 - virtio-gpu: drawing goes to RAM and changed rectangles are flushed.
 
@@ -81,7 +81,7 @@ Backspace sends DEL and Ctrl-H also erases (`VERASE2`).
 
 ## PS/2
 
-`kern/psm.c` and `kern/atkbdc.c` follow FreeBSD's `psm(4)` and `atkbdc(4)`:
+`kern/arch/x86_64/drivers/psm.c` and `kern/arch/x86_64/drivers/atkbdc.c` follow FreeBSD's `psm(4)` and `atkbdc(4)`:
 the same probe order, sync checking, Synaptics and Elantech touchpads (taps,
 scrolling, palm detection, clickpads) and the TrackPoint behind them. The
 `hw.psm.*` sysctls use FreeBSD's names. `/dev/psm0` and `/dev/bpsm0` give
@@ -95,7 +95,7 @@ work on a console terminal, so an ssh session cannot change the screen.
 
 - QEMU: any size that fits.
 - BIOS: modes from the video BIOS, called in real mode through
-  `kern/realmode.c`.
+  `kern/arch/x86_64/realmode.c`.
 - UEFI: only the mode the firmware set.
 
 After S3 under UEFI the firmware does not restore the display. The UEFI

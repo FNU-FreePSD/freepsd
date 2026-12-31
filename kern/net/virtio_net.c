@@ -6,7 +6,7 @@
 #include "mmu.h"
 #include "pci.h"
 #include "mutex.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 #define VIRTIO_HOST_FEATURES 0
 #define VIRTIO_GUEST_FEATURES 4
@@ -127,9 +127,9 @@ static void vq_offer(struct vtnet_vq *vq, uint16_t id, uint32_t len, uint16_t fl
   vq->desc[id].flags = flags;
   vq->desc[id].next = 0;
   vq->busy[id] = 1;
-  mb();
+  cpu_barrier();
   vq->avail->ring[vq->avail->idx % vq->num] = id;
-  mb();
+  cpu_barrier();
   vq->avail->idx++;
 }
 

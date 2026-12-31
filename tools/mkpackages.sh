@@ -16,6 +16,9 @@ links=${4:-}
 repolist=${5:-}
 
 here=$(dirname "$0")
+# Standalone use follows the same port selection as the build.
+pkg_arch=${FNU_PKG_ARCH:-$(bmake -C "$here/.." -V LIB_ARCH)}
+: "${pkg_arch:?missing package architecture}"
 mkdir -p "$outdir/db/installed" "$outdir/db/files"
 
 basef=$(mktemp)
@@ -95,7 +98,7 @@ for src in "$indir"/*; do
 cat > "$stage/+META" <<EOF
 name=$name
 version=1.0.0
-arch=amd64
+arch=$pkg_arch
 desc=$name (FNU)
 depends=
 EOF

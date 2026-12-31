@@ -43,7 +43,9 @@ typedef long register_t;
 
 #endif
 
-typedef uint64_t pte_t;
+#ifdef _KERNEL
+#include <machine/pte_types.h>
+#endif
 typedef int32_t pid_t;
 
 typedef uint64_t pointer_t;

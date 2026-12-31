@@ -1,11 +1,9 @@
 #include "inc/cdefs.h"
 #include "inc/types.h"
-#include "inc/x86.h"
+#include <string_ops.h>
 
 // COPYING
-// under 16: overlapping pair; to 256: words; beyond: rep
-// the direction flag is never touched
-#define REP_MIN 256
+// Use the port's bulk operations for large forward copies and fills.
 
 typedef uint64_t u64u __aligned(1);
 typedef uint32_t u32u __aligned(1);
@@ -42,10 +40,9 @@ static void copy_forward(char *d, const char *s, size_t n) {
     return;
   }
   tail = *(const u64u *)(s + n - 8);
-  if (n >= REP_MIN) {
-    words = n >> 3;
-    __asm __volatile("rep movsq" : "+D"(d), "+S"(s), "+c"(words) : : "memory");
-    *(u64u *)(d - (n & ~(size_t)7) + n - 8) = tail;
+  if (n >= BULK_MIN) {
+    bulk_copy(d, s, n >> 3);
+    *(u64u *)(d + n - 8) = tail;
     return;
   }
   words = n;
@@ -97,7 +94,6 @@ int memcmp(const void *v1, const void *v2, size_t n) {
 void *memset(void *dst, int c, size_t n) {
   uint64_t v = (uint64_t)(uchar)c * 0x0101010101010101ull;
   char *d = dst;
-  size_t words;
 
   if (n < 16) {
     if (n >= 8) {
@@ -114,12 +110,10 @@ void *memset(void *dst, int c, size_t n) {
     }
     return dst;
   }
-  if (n >= REP_MIN) {
-    words = n >> 3;
-    __asm __volatile("rep stosq" : "+D"(d), "+c"(words) : "a"(v) : "memory");
-    n &= 7;
-    if (n != 0)
-      *(u64u *)(d - 8 + n) = v;
+  if (n >= BULK_MIN) {
+    bulk_fill(d, v, n >> 3);
+    if (n & 7)
+      *(u64u *)(d + n - 8) = v;
     return dst;
   }
   while (n >= 8) {

@@ -33,7 +33,7 @@
 static const long double
 one=  1.00000000000000000000e+00;
 
-#if defined(__amd64__) || defined(__i386__)
+#ifdef LIBM_SPLIT_LDBL_CONSTANTS
 /* XXX Work around the fact that gcc truncates long double constants on i386 */
 static volatile double
 pi1 =  3.14159265358979311600e+00,	/*  0x1.921fb54442d18p+1  */

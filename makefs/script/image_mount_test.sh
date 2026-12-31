@@ -213,19 +213,6 @@ fi
 unlink "${IMG_FILE}"
 echo
 
-# exFAT
-echo "### exFAT"
-${MAKEFS} -Z -t exfat -s 4g "${IMG_FILE}" "${SRC_DIR}" || exit 1
-file "${IMG_FILE}" || exit 1
-if [ "${UNAME}" = Linux ]; then
-	mount "${IMG_FILE}" "${MNT_DIR}" || exit 1
-	unmount "${MNT_DIR}"
-else
-	echo "### Ignore exFAT mount on ${UNAME}"
-fi
-unlink "${IMG_FILE}"
-echo
-
 # HAMMER2
 echo "### HAMMER2"
 ${MAKEFS} -Z -t hammer2 "${IMG_FILE}" "${SRC_DIR}" || exit 1

@@ -7,39 +7,11 @@
 #include "proc.h"
 #include "uvm.h"
 #include "mutex.h"
-#include "x86.h"
+#include "ptrace_mach.h"
 #include "inc/abi.h"
 #include "inc/signal.h"
 
-#define RFL_USER 0x00254dd5
-
-
 #define PT_IO_MAX (64 * 1024)
-
-static void regs_of(const struct trapframe *tf, struct fnu_regs *out) {
-  out->rax = tf->rax, out->rbx = tf->rbx, out->rcx = tf->rcx;
-  out->rdx = tf->rdx, out->rbp = tf->rbp, out->rsi = tf->rsi;
-  out->rdi = tf->rdi, out->r8 = tf->r8, out->r9 = tf->r9;
-  out->r10 = tf->r10, out->r11 = tf->r11, out->r12 = tf->r12;
-  out->r13 = tf->r13, out->r14 = tf->r14, out->r15 = tf->r15;
-  out->rip = tf->rip, out->rflags = tf->rflags, out->rsp = tf->rsp;
-  out->cs = tf->cs, out->ss = tf->ss;
-}
-
-static int regs_to(struct trapframe *tf, const struct fnu_regs *in) {
-  if (in->rip >= USERTOP)
-    return -1;
-  tf->rax = in->rax, tf->rbx = in->rbx, tf->rcx = in->rcx;
-  tf->rdx = in->rdx, tf->rbp = in->rbp, tf->rsi = in->rsi;
-  tf->rdi = in->rdi, tf->r8 = in->r8, tf->r9 = in->r9;
-  tf->r10 = in->r10, tf->r11 = in->r11, tf->r12 = in->r12;
-  tf->r13 = in->r13, tf->r14 = in->r14, tf->r15 = in->r15;
-  tf->rip = in->rip;
-  tf->rsp = in->rsp;
-  tf->rflags = (tf->rflags & ~(uint64_t)RFL_USER) |
-               (in->rflags & (uint64_t)RFL_USER) | FL_IF;
-  return 0;
-}
 
 // who may trace what
 static int may_trace(struct proc *tracer, struct proc *t) {
@@ -59,9 +31,8 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
                 register_t *retval) {
   struct proc *me = curproc;
   struct proc *t;
-  struct fnu_regs regs;
   struct fnu_ptrace_io io;
-  char iobuf[sizeof(t->fpu.data)];
+  char iobuf[512];
   uint64_t word;
   int error = 0;
   uint n;
@@ -142,33 +113,6 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
       *retval = n >= io.len ? (register_t)io.len : (register_t)n;
     break;
 
-  case FNU_PT_GETREGS:
-    regs_of(t->tf, &regs);
-    if (copyout(me->p_p->pgdir, addr, &regs, sizeof(regs)) < 0)
-      error = FNU_ERR_FAULT;
-    break;
-
-  case FNU_PT_SETREGS:
-    if (copyin(me->p_p->pgdir, &regs, addr, sizeof(regs)) < 0)
-      error = FNU_ERR_FAULT;
-    else if (regs_to(t->tf, &regs) < 0)
-      error = FNU_ERR_INVALID;
-    break;
-
-  case FNU_PT_GETFPREGS:
-    if (copyout(me->p_p->pgdir, addr, t->fpu.data, sizeof(t->fpu.data)) < 0)
-      error = FNU_ERR_FAULT;
-    break;
-
-  case FNU_PT_SETFPREGS:
-    if (copyin(me->p_p->pgdir, iobuf, addr, sizeof(t->fpu.data)) < 0)
-      error = FNU_ERR_FAULT;
-    else if ((*(uint32_t *)(iobuf + 24) & 0xffff0000u) != 0)
-      error = FNU_ERR_INVALID;
-    else
-      memmove(t->fpu.data, iobuf, sizeof(t->fpu.data));
-    break;
-
   case FNU_PT_SET_EVENT_MASK: {
     struct fnu_ptrace_event ev;
     if (copyin(me->p_p->pgdir, &ev, addr, sizeof(ev)) < 0)
@@ -205,36 +149,6 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
       t->p_p->pt_emu = 1;
     break;
 
-  case FNU_PT_GETDBREGS: {
-    struct fnu_dbregs db;
-    memmove(db.dr, t->dbregs, sizeof(db.dr));
-    if (copyout(me->p_p->pgdir, addr, &db, sizeof(db)) < 0)
-      error = FNU_ERR_FAULT;
-    break;
-  }
-
-  case FNU_PT_SETDBREGS: {
-    struct fnu_dbregs db;
-    int i;
-    if (copyin(me->p_p->pgdir, &db, addr, sizeof(db)) < 0) {
-      error = FNU_ERR_FAULT;
-      break;
-    }
-    for (i = 0; i < 4; i++)
-      if (db.dr[i] >= USERTOP) {
-        error = FNU_ERR_INVALID;
-        break;
-      }
-    if (error != 0)
-      break;
-    for (i = 0; i < 4; i++)
-      t->dbregs[i] = db.dr[i];
-    t->dbregs[6] = 0;
-    t->dbregs[7] = db.dr[7] & 0xffff0055ull;
-    t->dbactive = (t->dbregs[7] & 0x55) != 0;
-    break;
-  }
-
   case FNU_PT_SYSCALL:
   case FNU_PT_STEP:
   case FNU_PT_CONTINUE:
@@ -247,12 +161,9 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
         error = FNU_ERR_FAULT;
         break;
       }
-      t->tf->rip = addr;
+      ptrace_set_pc(t, addr);
     }
-    if (request == FNU_PT_STEP)
-      t->tf->rflags |= FL_TF;
-    else
-      t->tf->rflags &= ~FL_TF;
+    ptrace_step(t, request == FNU_PT_STEP);
     t->p_p->pt_syscall = request == FNU_PT_SYSCALL;
     if (t->p_p->pt_report != FNU_PTRACE_SCE)
       t->p_p->pt_emu = 0;
@@ -271,10 +182,9 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
     }
     proc_lock();
     t->p_p->traced = 0;
-    t->tf->rflags &= ~FL_TF;
+    ptrace_clear(t);
     t->p_p->pt_syscall = 0;
     t->p_p->pt_events = 0;
-    t->dbactive = 0;
     t->p_p->xsig = (int32_t)data;
     proc_trace_detach(t);
     proc_resume(t);
@@ -291,7 +201,7 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
     break;
 
   default:
-    error = FNU_ERR_INVALID;
+    error = ptrace_registers(me, t, request, addr);
     break;
   }
 

@@ -1,5 +1,7 @@
 #include "defs.h"
-#include "elf.h"
+#include "context.h"
+#include <abi/param.h>
+#include "exec_elf.h"
 #include "malloc.h"
 #include "memlayout.h"
 #include "mmu.h"
@@ -13,7 +15,6 @@
 #include "unveil.h"
 
 #define MAXINTERP 128
-#define ELF_MAX_VALID_PHDR 32
 
 // THE ARGUMENT VECTORS
 struct argvec {
@@ -142,12 +143,12 @@ int exec(char *path, char **argv, char **envp) {
 static int vec_copyin(uintptr_t uvec, char **ptrs, int room, char *buf,
                       size_t *used) {
   pte_t *pgdir = curproc->p_p->pgdir;
-  uint64_t u;
+  uintptr_t u;
   size_t done;
   int n, error;
 
   for (n = 0; uvec != 0; n++) {
-    if (copyin(pgdir, &u, uvec + (uint64_t)n * sizeof(u), sizeof(u)) < 0)
+    if (copyin(pgdir, &u, uvec + (uintptr_t)n * sizeof(u), sizeof(u)) < 0)
       return -FNU_ERR_FAULT;
     if (u == 0)
       break;
@@ -243,7 +244,6 @@ static void plan_page(struct proghdr *seg, int nseg, uintptr_t va,
 static int copy_page(pte_t *pgdir, struct inode *ip, struct proghdr *seg,
                      int nseg, uintptr_t va, int prot) {
   char *mem = page_alloc_wait(1);
-  pte_t perm = 0;
   int i;
 
   if (mem == 0)
@@ -251,8 +251,8 @@ static int copy_page(pte_t *pgdir, struct inode *ip, struct proghdr *seg,
   memset(mem, 0, PGSIZE);
   for (i = 0; i < nseg; i++) {
     struct proghdr *s = &seg[i];
-    uint64_t lo = s->vaddr > va ? s->vaddr : va;
-    uint64_t hi = s->vaddr + s->filesz < va + PGSIZE ? s->vaddr + s->filesz
+    uintptr_t lo = s->vaddr > va ? s->vaddr : va;
+    uintptr_t hi = s->vaddr + s->filesz < va + PGSIZE ? s->vaddr + s->filesz
                                                       : va + PGSIZE;
 
     if (lo >= hi)
@@ -263,11 +263,7 @@ static int copy_page(pte_t *pgdir, struct inode *ip, struct proghdr *seg,
       return FNU_ERR_IO;
     }
   }
-  if (prot & FNU_MEM_WRITE)
-    perm |= PTE_W;
-  if (!(prot & FNU_MEM_EXEC))
-    perm |= vm_nx();
-  if (hat_memload(pgdir, va, mem, perm) < 0) {
+  if (hat_memload(pgdir, va, mem, prot) < 0) {
     page_free(mem);
     return FNU_ERR_NOMEMORY;
   }
@@ -317,7 +313,7 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
                  int depth) {
   int i;
   uint64_t off, ssize;
-  uintptr_t sp;
+  uintptr_t sp = 0;
   struct elfhdr elf;
   struct inode *ip;
   struct proghdr ph, *seg = 0;
@@ -329,7 +325,6 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   int argc = 0, envc = 0, error = FNU_ERR_BADEXEC, leave = 0;
   size_t argbytes = 0, envbytes = 0;
   uintptr_t envp_at, argv_at, top;
-  uint64_t head[4];
 
 
   if ((error = namei_at(0, path, depth == 0 ? UV_EXEC : UV_NONE, &ip)) != 0) {
@@ -349,19 +344,14 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   if (vfs_nosuid(ip->dev))
     setuid_to = setgid_to = -1;
 
+  error = FNU_ERR_BADEXEC;
   memset(&elf, 0, sizeof(elf));
   if (readi(ip, (char *)&elf, 0, sizeof(elf)) < 2) {
     goto bad;
   }
   if (((char *)&elf)[0] == '#' && ((char *)&elf)[1] == '!')
     return exec_script(ip, path, argv, envp, depth);
-  if (elf.magic != ELF_MAGIC) {
-    goto bad;
-  }
-
-  if (elf.phnum == 0 || elf.phnum > ELF_MAX_VALID_PHDR ||
-      elf.phentsize != sizeof(ph) || elf.phoff > ip->size ||
-      ip->size - elf.phoff < elf.phnum * sizeof(ph))
+  if (!elf_header_ok(&elf, ip->size))
     goto bad;
   seg = malloc(elf.phnum * sizeof(ph), M_TEMP, M_WAITOK | M_CANFAIL);
   if (seg == 0) {
@@ -373,15 +363,14 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
       goto bad;
     if (ph.type != ELF_PROG_LOAD || ph.memsz == 0)
       continue;
-    if (ph.memsz < ph.filesz || ph.vaddr < PGSIZE ||
-        ph.vaddr + ph.memsz < ph.vaddr || ph.vaddr + ph.memsz > MMAPBASE ||
-        ph.off + ph.filesz < ph.off || ph.off + ph.filesz > ip->size)
+    uintptr_t end = ph.vaddr + ph.memsz;
+    if (!elf_segment_ok(&ph, ip->size, PGSIZE, MMAPBASE))
       goto bad;
     seg[nseg++] = ph;
     if (PGROUNDDOWN(ph.vaddr) < lo)
       lo = PGROUNDDOWN(ph.vaddr);
-    if (PGROUNDUP(ph.vaddr + ph.memsz) > hi)
-      hi = PGROUNDUP(ph.vaddr + ph.memsz);
+    if (PGROUNDUP(end) > hi)
+      hi = PGROUNDUP(end);
   }
   if (nseg == 0 || elf.entry < lo || elf.entry >= hi)
     goto bad;
@@ -409,12 +398,9 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   if (envp != 0 && (error = vec_size(envp, &envc, &envbytes)) != 0)
     goto bad;
   error = FNU_ERR_ARGSTOOLONG;
-  if (argbytes + envbytes +
-          (size_t)(argc + envc + 6) * sizeof(uintptr_t) > NCARGS)
-    goto bad;
-
-  if (argbytes + envbytes + (size_t)(argc + envc + 6) * sizeof(uintptr_t) >
-      ssize)
+  size_t initial_size = argbytes + envbytes +
+      (size_t)(argc + envc + 2 + FNU_STACK_HEADER_WORDS) * sizeof(uintptr_t);
+  if (initial_size > NCARGS || initial_size > ssize)
     goto bad;
 
   stack = vm_entry_anon(USRSTACK - ssize, ssize, FNU_MEM_READ | FNU_MEM_WRITE);
@@ -458,6 +444,7 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   sigexec(curproc);
   knote_proc(curproc->p_p, FNU_NOTE_EXEC, 0);
   sigcode_attach(curproc, SIGCODE_VA);
+  console_graphics_release(curproc->p_p->pid);
   fd_closeall(curproc->p_p, 1);
   vm_release(curproc);
   oldpgdir = curproc->p_p->pgdir;
@@ -471,24 +458,15 @@ static int exec1(char *path, struct argvec *argv, struct argvec *envp,
   hat_free(oldpgdir);
 
   top = USRSTACK;
-  envp_at = (top - envbytes - (uintptr_t)(envc + 1) * sizeof(uintptr_t)) & ~(uintptr_t)7;
-  argv_at = (envp_at - argbytes - (uintptr_t)(argc + 1) * sizeof(uintptr_t)) & ~(uintptr_t)15;
-  sp = argv_at - 4 * sizeof(uintptr_t);
-  head[0] = 0xffffffffffffffff;
-  head[1] = (uint64_t)argc;
-  head[2] = argv_at;
-  head[3] = envp_at;
+  envp_at = (top - envbytes - (uintptr_t)(envc + 1) * sizeof(uintptr_t)) & ~(uintptr_t)(sizeof(uintptr_t) - 1);
+  argv_at = (envp_at - argbytes - (uintptr_t)(argc + 1) * sizeof(uintptr_t)) & ~(uintptr_t)(FNU_STACK_ALIGN - 1);
   if ((envp != 0 &&
        vec_copyout(curproc->p_p->pgdir, envp, envc, top - envbytes, envp_at) != 0) ||
       vec_copyout(curproc->p_p->pgdir, argv, argc,
                   argv_at + (uintptr_t)(argc + 1) * sizeof(uintptr_t), argv_at) != 0 ||
-      copyout(curproc->p_p->pgdir, sp, head, sizeof(head)) < 0)
+      context_exec_stack(curproc, argc, argv_at, envp_at, &sp) < 0)
     exit_signal(FNU_SIG_MEMORY);
-  curproc->tf->rip = elf.entry;
-  curproc->tf->rsp = sp;
-  curproc->tcb = 0;
-  wrmsr(MSR_FS_BASE, 0);
-  fpureset(&curproc->fpu);
+  context_exec(curproc, elf.entry, sp);
   if (curproc->p_p->traced) {
     curproc->p_p->pt_report = FNU_PTRACE_EXEC;
     curproc->p_p->pt_other = 0;

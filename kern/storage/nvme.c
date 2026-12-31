@@ -8,7 +8,6 @@
 #include "proc.h"
 #include "malloc.h"
 #include "mutex.h"
-#include "x86.h"
 
 // Even an unaligned MAXPHYS transfer needs at most this many page
 // addresses after PRP1. Keep each list within one DMA page.

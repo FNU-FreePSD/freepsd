@@ -1,4 +1,4 @@
-#include "atkbdcreg.h"
+#include "platform_console.h"
 #include "defs.h"
 #include "mmu.h"
 #include "uio.h"
@@ -16,10 +16,9 @@
 #include "proc.h"
 #include "mutex.h"
 #include "teken.h"
-#include "trap.h"
 #include "tty.h"
 #include "virtio_gpu.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 static void consputc_raw(int);
 
@@ -66,35 +65,30 @@ void panic(const char *fmt, ...) {
   char s[192];
   va_list ap;
 
-  uint64_t *rbp;
-  int i, me, again;
+  int me, again;
 
-  cli();
-  me = lapicid() + 1;
+  cpu_intr_disable();
+  me = platform_cpu_id() + 1;
   // one cpu panics, the rest stop
   again = 0;
   if (!__sync_bool_compare_and_swap(&panicked, 0, me)) {
     if (panicked != me) {
       curcpu()->halted = 1;
       for (;;)
-        hlt();
+        cpu_halt();
     }
     again = 1;
   }
   console_state.serialised = 0;
   if (!again)
-    lapic_halt_others();
+    platform_stop_cpus();
   va_start(ap, fmt);
   vsnprintf(s, sizeof(s), fmt, ap);
   va_end(ap);
-  printf("kernel panic! lapicid %d: panic: %s%s\n", me - 1, s, again ? " (recursive)" : "");
+  printf("kernel panic! cpu %d: panic: %s%s\n", me - 1, s, again ? " (recursive)" : "");
   if (again)
     machine_restart();
-  __asm __volatile("mov %%rbp,%0" : "=r"(rbp));
-  for (i = 0; i < 12 && ((uintptr_t)rbp >> 63) != 0; i++) {
-    printf("  [%d] 0x%lx\n", i, rbp[1]);
-    rbp = (uint64_t *)rbp[0];
-  }
+  platform_backtrace(__builtin_frame_address(0));
   console_flush();
   panicstr = fmt;
   msgbuf_dump(1);
@@ -102,19 +96,7 @@ void panic(const char *fmt, ...) {
   machine_restart();
 }
 
-// cncheckc: polled, at panic
-int cncheckc(void) {
-  int c;
-
-  if ((c = comcncheckc()) >= 0)
-    return c;
-  if ((c = atkbd_cncheckc()) >= 0)
-    return c;
-  return ukbd_cncheckc();
-}
-
 #define BACKSPACE 0x100
-#define CRTPORT 0x3d4
 #define VGA_COLUMNS 80
 #define VGA_ROWS 25
 
@@ -189,16 +171,6 @@ static struct {
 #define MARK_WORD 3
 #define MARK_ROW 4
 #define MARK_MOVE 6
-
-static ushort *vga = (ushort *)P2V(0xb8000);
-
-static void vga_show(const vtcell_t *cells, int n) {
-  int i;
-
-  for (i = 0; i < n; i++)
-    vga[i] = (ushort)(cp437_of(CELL_CP(cells[i])) |
-                      ((ushort)CELL_ATTR(cells[i]) << 8));
-}
 
 // THE TERMINAL
 
@@ -356,10 +328,7 @@ static void vt_place(struct vt *v) {
   if (v == &vts[active]) {
     console_dirty = 1;
     if (!framebuffer_available()) {
-      outb(CRTPORT, 14);
-      outb(CRTPORT + 1, v->pos >> 8);
-      outb(CRTPORT, 15);
-      outb(CRTPORT + 1, v->pos);
+      platform_text_cursor(v->pos);
     }
   }
 }
@@ -454,8 +423,8 @@ static void vt_scroll(struct vt *v, int off, int whence) {
 }
 
 static void vtputc(struct vt *v, int c) {
-  if (panicked && panicked != lapicid() + 1) {
-    cli();
+  if (panicked && panicked != platform_cpu_id() + 1) {
+    cpu_intr_disable();
     curcpu()->halted = 1;
     for (;;)
       ;
@@ -515,7 +484,107 @@ static const vtcell_t *vt_view(struct vt *v) {
   return mouse.view;
 }
 
+// The active VT owns graphics until its server releases it or exits.
+static struct {
+  int pid;
+  struct vt *vt;
+  struct fnu_fbevent events[256];
+  uint head, tail;
+} graphics;
+
+static int graphics_event(struct fnu_fbevent event) {
+  if (!__atomic_load_n(&graphics.pid, __ATOMIC_ACQUIRE))
+    return 0;
+  mtx_enter(&tty_lock);
+  int claimed = graphics.vt == &vts[active];
+  if (claimed) {
+    uint capacity = sizeof(graphics.events) / sizeof(graphics.events[0]);
+    if (graphics.tail - graphics.head == capacity)
+      graphics.head++;
+    graphics.events[graphics.tail++ % capacity] = event;
+  }
+  mtx_leave(&tty_lock);
+  return claimed;
+}
+
+int console_graphics_key(int code) {
+  return graphics_event((struct fnu_fbevent){.key = code});
+}
+
+void console_graphics_mouse(int dx, int dy, int wheel, uint buttons) {
+  graphics_event((struct fnu_fbevent){.dx = dx, .dy = dy, .wheel = wheel, .buttons = buttons});
+}
+
+void console_graphics_release(int pid) {
+  if (__atomic_load_n(&graphics.pid, __ATOMIC_ACQUIRE) != pid)
+    return;
+  mtx_enter(&tty_lock);
+  if (graphics.vt && graphics.pid == pid) {
+    graphics.vt = 0;
+    __atomic_store_n(&graphics.pid, 0, __ATOMIC_RELEASE);
+    framebuffer_clear();
+    framebuffer_redraw_cells(vt_view(&vts[active]), console_columns * console_rows);
+  }
+  mtx_leave(&tty_lock);
+}
+
+static int graphics_ioctl(struct vt *v, uint64_t cmd, uint64_t arg) {
+  struct process *pr = curproc->p_p;
+  struct fnu_fbrows rows;
+  struct fnu_fbevent event;
+  void *buf = 0;
+  int error = 0;
+  if (pr->uid != 0)
+    return FNU_ERR_NOTPERMITTED;
+  if (cmd == FNU_FBRELEASE) {
+    console_graphics_release(pr->pid);
+    return 0;
+  }
+  if (cmd == FNU_FBROWS) {
+    if (copyin(pr->pgdir, &rows, arg, sizeof(rows)) < 0)
+      return FNU_ERR_FAULT;
+    if (!rows.width || !rows.count || (uint64_t)rows.width * rows.count > FNU_FB_MAX_BYTES / 4)
+      return FNU_ERR_INVALID;
+    uint bytes = rows.width * rows.count * 4;
+    buf = malloc(bytes, M_TEMP, M_WAITOK | M_CANFAIL);
+    if (!buf)
+      return FNU_ERR_NOMEMORY;
+    if (copyin(pr->pgdir, buf, rows.pixels, bytes) < 0) {
+      free(buf, M_TEMP);
+      return FNU_ERR_FAULT;
+    }
+  }
+  mtx_enter(&tty_lock);
+  if (v != &vts[active] || !framebuffer_available())
+    error = FNU_ERR_WRONGDEVICE;
+  else if (cmd == FNU_FBCLAIM) {
+    if (graphics.vt)
+      error = FNU_ERR_BUSY;
+    else {
+      graphics.vt = v;
+      __atomic_store_n(&graphics.pid, pr->pid, __ATOMIC_RELEASE);
+      graphics.head = graphics.tail = 0;
+      framebuffer_pointer(0, 0, 0);
+    }
+  } else if (graphics.pid != pr->pid || graphics.vt != v)
+    error = FNU_ERR_DENIED;
+  else if (cmd == FNU_FBROWS)
+    error = framebuffer_rows_write(rows.width, rows.first, rows.count, buf);
+  else if (graphics.head == graphics.tail)
+    error = FNU_ERR_WOULDBLOCK;
+  else
+    event = graphics.events[graphics.head++ % (sizeof(graphics.events) / sizeof(graphics.events[0]))];
+  mtx_leave(&tty_lock);
+  if (buf)
+    free(buf, M_TEMP);
+  if (cmd == FNU_FBEVENT && !error && copyout(pr->pgdir, arg, &event, sizeof(event)) < 0)
+    return FNU_ERR_FAULT;
+  return error;
+}
+
 static void vt_flush(struct vt *v) {
+  if (graphics.vt == v && !panicked)
+    return;
   if (v != &vts[active] || v->cells == 0)
     return;
   if (framebuffer_available()) {
@@ -530,7 +599,7 @@ static void vt_flush(struct vt *v) {
     framebuffer_flush_cells(vt_view(v), console_columns * console_rows,
                             v->cursor_hidden || v->view_off ? -1 : v->pos);
   } else {
-    vga_show(vt_view(v), console_columns * console_rows);
+    platform_text_show(vt_view(v), console_columns * console_rows);
   }
   console_dirty = 0;
 }
@@ -602,11 +671,8 @@ static void vt_switch(int n) {
   if (framebuffer_available()) {
     framebuffer_redraw_cells(vt_scrolled(v), console_columns * console_rows);
   } else {
-    vga_show(vt_scrolled(v), console_columns * console_rows);
-    outb(CRTPORT, 14);
-    outb(CRTPORT + 1, v->pos >> 8);
-    outb(CRTPORT, 15);
-    outb(CRTPORT + 1, v->pos);
+    platform_text_show(vt_scrolled(v), console_columns * console_rows);
+    platform_text_cursor(v->pos);
   }
 }
 
@@ -795,7 +861,7 @@ void console_key(keyboard_t *kbd, int c) {
     return;
   }
   // a key only wakes an idle sleep
-  if (acpi_idle_key())
+  if (platform_idle_key())
     return;
   if (c == (int)(FNU_SPCLKEY | FNU_KEY_LALT))
     alt_down = 1;
@@ -985,7 +1051,7 @@ void console_mouse_event(int type, int x, int y, int event, int cnt) {
 
   mtx_enter(&tty_lock);
   v = &vts[active];
-  if (!mouse.shown || v->cells == 0) {
+  if (graphics.vt == v || !mouse.shown || v->cells == 0) {
     mtx_leave(&tty_lock);
     return;
   }
@@ -1221,6 +1287,13 @@ int consoleioctl(struct inode *ip, uint64_t cmd, uint64_t arg) {
       uart_drain(v->ser - 1);
     return r;
   }
+  // A GPU may attach after the boot console was assigned to a serial port.
+  // Keep the serial tty for text and route only the framebuffer protocol
+  // on the console alias to the visible VT. Explicit serial nodes stay serial.
+  if (ip->minor < 0 && v->ser && framebuffer_available() &&
+      (cmd == FNU_FBTYPE || cmd == FNU_FBCLAIM || cmd == FNU_FBRELEASE ||
+       cmd == FNU_FBROWS || cmd == FNU_FBEVENT))
+    v = &vts[active];
   // screen, mouse and keys are the console's, not a pty's or a line's
   if (v->pty || (v->ser && cmd != FNU_TTYBREAK && cmd != FNU_TTYENDBREAK &&
                  cmd != FNU_TTYRAISEDTR && cmd != FNU_TTYDROPDTR &&
@@ -1228,6 +1301,11 @@ int consoleioctl(struct inode *ip, uint64_t cmd, uint64_t arg) {
                  cmd != FNU_TTYDROPLINES && cmd != FNU_TTYGETLINES))
     return FNU_ERR_BADREQUEST;
   switch (cmd) {
+  case FNU_FBCLAIM:
+  case FNU_FBRELEASE:
+  case FNU_FBROWS:
+  case FNU_FBEVENT:
+    return graphics_ioctl(v, cmd, arg);
   case FNU_FBTYPE: {
     struct fnu_fbtype ft;
     uint w, h, bpp;
@@ -1731,21 +1809,6 @@ void consoleinit(void) {
   devsw[CTTY].class = FNU_DEVCLASS_TERMINAL;
 }
 
-// kbd_lock held; not while a thread owns the controller
-void kbdc_intr_locked(void) {
-  if (kbdc_busy(atkbdc_open()))
-    return;
-  atkbd_intr_locked();
-  psm_intr_locked();
-}
-
-static int kbd_irq(void *arg __unused) {
-  mtx_enter(&kbd_lock);
-  kbdc_intr_locked();
-  mtx_leave(&kbd_lock);
-  return 1;
-}
-
 static void console_choose(void) {
   const struct fnu_bootinfo *bi = bootinfo();
   const char *c = kgetenv("console");
@@ -1788,9 +1851,7 @@ void console_enable_input(void) {
                      M_DEVBUF, M_WAITOK | M_ZERO);
   pty_grow();
 
-  atkbdinit();
-  intr_establish(ioapic_isa_vector(IRQ_KBD, 0), kbd_irq, (void *)0, "atkbd");
-  intr_establish(ioapic_isa_vector(IRQ_AUX, 0), kbd_irq, (void *)0, "atkbd");
+  platform_input_init();
 }
 
 // the cells stay when the grid is the same

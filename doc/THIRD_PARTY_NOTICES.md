@@ -34,7 +34,7 @@ Copyright (C) 1996-1999 SciTech Software, Inc., (C) David Mosberger-Tang,
 (C) 1999 Egbert Eich, (C) 2007 Joerg Sonnenberger; permission to use,
 copy, modify, distribute and sell it is granted without fee provided the
 copyright notice and the permission notice appear in all copies. Its
-`port/sys/` headers and `kern/x86bios.c`, which runs the video bios in it
+`port/sys/` headers and `kern/arch/x86_64/drivers/x86bios.c`, which runs the video bios in it
 after FreeBSD's `x86bios` and coreboot's YABEL, are ours.
 
 ## Spleen console fonts
@@ -116,7 +116,7 @@ fdlibm (Copyright (C) 1993 Sun Microsystems, "freely granted" provided the
 notice is kept), with the long double sources of `src/ld80/` and the amd64
 assembly of `arch/amd64/` (public domain, J.T. Conklin), each file with its
 notice. `include/{math,complex,fenv,ieeefp}.h` and
-`include/machine/{fenv,fpu,ieeefp}.h` are OpenBSD's.
+`include/arch/x86_64/machine/{fenv,fpu,ieeefp}.h` are OpenBSD's.
 
 ## awk, and yacc for the build
 
@@ -196,7 +196,7 @@ keeps that notice.
 
 `kern/kbd.c` carries the keymap engine of FreeBSD's `sys/dev/kbd/kbd.c`
 (Copyright (c) 1999 Kazutaka YOKOTA) and the tables of `kbdtables.h`
-(Copyright (c) 1992-1998 Søren Schmidt), `kern/atkbd.c` is
+(Copyright (c) 1992-1998 Søren Schmidt), `kern/arch/x86_64/drivers/atkbd.c` is
 `sys/dev/atkbdc/atkbd.c` (Copyright (c) 1999 Kazutaka YOKOTA), the keyboard
 part of `inc/abi.h` is `sys/sys/kbio.h` under `FNU_` names, and
 `user/kbdcontrol.c` is `usr.sbin/kbdcontrol`
@@ -219,7 +219,7 @@ class around it, after `sys/dev/vt`.
 
 ## The 16550 serial driver from OpenBSD
 
-`kern/uart.c` is written after OpenBSD's `sys/dev/ic/com.c` (probe, chip
+`kern/arch/x86_64/drivers/uart.c` is written after OpenBSD's `sys/dev/ic/com.c` (probe, chip
 detection, FIFO measurement, divisor and register handling), and
 `kern/comreg.h` carries the register definitions of OpenBSD's `comreg.h`
 and `ns16550reg.h` (Copyright (c) 1997-1998 Jason Downs; Copyright (c) 1991
@@ -244,7 +244,7 @@ Selasky; BSD-2-Clause), the vendor and product numbers resolved from
 
 ## FreeBSD psm(4) and atkbdc(4)
 
-`kern/psm.c`, `kern/atkbdc.c` and `kern/atkbdcreg.h` are ports of FreeBSD's
+`kern/arch/x86_64/drivers/psm.c`, `kern/arch/x86_64/drivers/atkbdc.c` and `kern/atkbdcreg.h` are ports of FreeBSD's
 `sys/dev/atkbdc/psm.c` (Copyright (c) 1992, 1993 Erik Forsberg; 1996, 1997
 Kazutaka YOKOTA), `atkbdc.c` and `atkbdcreg.h` (Copyright (c) 1996-1999
 Kazutaka YOKOTA), under the BSD licences the originals carry (two-clause
@@ -253,7 +253,7 @@ reshaped to this kernel's device model and event interface.
 
 ## ACPI and the AML interpreter, after OpenBSD
 
-`kern/acpi/` is written after OpenBSD's `sys/dev/acpi`: the interpreter
+`kern/arch/x86_64/acpi/` is written after OpenBSD's `sys/dev/acpi`: the interpreter
 (`aml_*.c`) follows the design of `dsdt.c`, and the drivers
 (`ec.c`, `button.c`, `ac.c`, `battery.c`, `thermal.c`, `prt.c`) follow
 `acpiec.c`, `acpibtn.c`, `acpiac.c`, `acpibat.c`, `acpitz.c` and
@@ -323,7 +323,7 @@ for byte as FreeBSD `sys/dev/e1000` carries it (BSD-3-Clause, Copyright
 
 ## Boot-time code from coreboot and NetBSD
 
-`boot/coreboot.c` reads the coreboot table under coreboot's BSD-3-Clause
-notice (Advanced Micro Devices, coresystems GmbH); `boot/realprot.S` is
+`boot/arch/x86_64/coreboot.c` reads the coreboot table under coreboot's BSD-3-Clause
+notice (Advanced Micro Devices, coresystems GmbH); `boot/arch/x86_64/realprot.S` is
 the real-to-protected mode switch from NetBSD's boot blocks, BSD-2-Clause.
 Both keep their notices.

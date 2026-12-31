@@ -280,12 +280,7 @@ static void malloc_exit(void);
 static void print_chunk_details(struct dir_info *, void *, size_t, size_t);
 static void* store_caller(struct dir_info *, struct btnode *);
 
-/* below are the arches for which deeper caller info has been tested */
-#if defined(__aarch64__) || \
-	defined(__amd64__) || \
-	defined(__arm__) || \
-	defined(__i386__) || \
-	defined(__powerpc__)
+#ifdef MALLOC_DEEP_CALLERS
 __attribute__((always_inline))
 static inline void*
 caller(struct dir_info *d)

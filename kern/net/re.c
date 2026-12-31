@@ -40,7 +40,7 @@
 #include "mutex.h"
 #include "param.h"
 #include "task.h"
-#include "x86.h"
+#include <machine/cpu.h>
 
 #define PCI_VENDOR_REALTEK 0x10ec
 #define RT8139 0x8139
@@ -591,9 +591,9 @@ static void rx_give(struct re_softc *sc, uint idx) {
   d->vlanctl = 0;
   set_bufaddr(sc, d, V2P(sc->rx_buf[idx]));
   d->cmdstat = cmdstat;
-  mb();
+  cpu_barrier();
   d->cmdstat = cmdstat | RL_RDESC_CMD_OWN;
-  mb();
+  cpu_barrier();
 }
 
 static void rings_free(struct re_softc *sc) {
@@ -651,7 +651,7 @@ static int re_rxeof(struct re_softc *sc) {
 
     if (rxstat & RL_RDESC_CMD_OWN)
       break;
-    mb();
+    cpu_barrier();
     total = rxstat & sc->rxlenmask;
     rx = 1;
 
@@ -723,9 +723,9 @@ static int re_transmit(struct ifnet *ifp, const void *frame, uint len) {
   if (idx == sc->ndesc - 1)
     cmdstat |= RL_TDESC_CMD_EOR;
   d->cmdstat = cmdstat;
-  mb();
+  cpu_barrier();
   d->cmdstat = cmdstat | RL_TDESC_CMD_OWN;
-  mb();
+  cpu_barrier();
   sc->tx_prod = (idx + 1) % sc->ndesc;
   sc->tx_free--;
   sc->tx_timer = RE_TX_TIMEOUT;

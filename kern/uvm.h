@@ -35,11 +35,6 @@ struct vm_entry {
   struct vm_entry *next;
 };
 
-#define PTE_CACHE 0x200
-#define PTE_SWAPPED 0x400
-
-#define MMAPBASE 0x400000000ull
-
 void uvminit(void);
 int vm_fault(struct proc *p, uintptr_t va, int write);
 int vm_fault_pgdir(pte_t *pgdir, uintptr_t va, int write);

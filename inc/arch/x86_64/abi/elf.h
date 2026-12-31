@@ -1,0 +1,9 @@
+#pragma once
+#include "inc/elf64.h"
+
+static inline int elf_native(const struct elfhdr *h) {
+  /* ELFCLASS64, ELFDATA2LSB, EV_CURRENT, EM_X86_64. */
+  return h->magic == ELF_MAGIC && h->elf[0] == 2 && h->elf[1] == 1 &&
+         h->elf[2] == 1 && h->machine == 62 && h->version == 1 &&
+         h->ehsize == sizeof(*h);
+}

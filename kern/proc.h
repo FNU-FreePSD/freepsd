@@ -4,13 +4,12 @@
 #include "inc/abi.h"
 #include "inc/signal.h"
 #include "callout.h"
-#include "fpu.h"
 #include "mmu.h"
 #include "uvm.h"
 #include "param.h"
 #include "mutex.h"
 #include "sleeplock.h"
-#include "x86.h"
+#include <machine/context.h>
 
 enum procstate {
   UNUSED = FNU_PS_UNUSED,
@@ -21,49 +20,6 @@ enum procstate {
   ZOMBIE = FNU_PS_ZOMBIE,
   STOPPED = FNU_PS_STOPPED,
   DEAD = FNU_PS_DEAD
-};
-
-struct cpu_info {
-  struct cpu_info *self;
-  uint32_t apicid;
-  int ci_acpi_proc_id;
-  struct context *scheduler;
-  struct taskstate ts;
-  struct segdesc gdt[NSEGS];
-  volatile uint started;
-  int spinlock_count;
-  int dbloaded;
-  int spinlock_intr;
-  struct proc *proc;
-  int upri; // NULLPRI for none
-  volatile int resched;
-  volatile int slicedown;
-  int notifying;
-  uint64_t notify[MAXCPU / 64]; // sent when the last spin lock goes
-  volatile int idle;
-  uintptr_t onfault;
-  uint64_t ticks_busy, ticks_idle;
-  uint64_t pcputicks;
-  char *apstack;
-  char *ist;
-  volatile int park;
-  volatile int parked;
-  volatile int halted;
-};
-
-extern struct cpu_info cpus[MAXCPU];
-extern int ncpus;
-
-struct context {
-  uint64_t r15;
-  uint64_t r14;
-  uint64_t r13;
-  uint64_t r12;
-  uint64_t rdi;
-  uint64_t rsi;
-  uint64_t rbx;
-  uint64_t rbp;
-  uint64_t rip;
 };
 
 #define PX_WAITED 0x1
@@ -221,7 +177,7 @@ struct proc {
   enum procstate state;
   trapframe_t *tf;
   struct context *context;
-  struct fxsave fpu;
+  struct machine_thread md;
   int nofault;
   int ioflag;
   uchar fstx[NFSTX];
@@ -232,7 +188,6 @@ struct proc {
   int waiting;
   int woken;
   int sigcheck;
-  uint64_t tcb;
 
   // scheduler
   uint8_t priority;
@@ -268,8 +223,6 @@ struct proc {
   int32_t sig_trapwhy;
   uint64_t sig_trapaddr;
   struct fnu_altstack sigstk;
-  uint64_t dbregs[8];
-  int dbactive;
   void (*kfn)(void *);
   void *kfnarg;
   struct cpu_info *pinned;

@@ -327,6 +327,21 @@ struct fnu_fbtype {
 };
 #define FNU_FBTYPE _IOR('F', 0, struct fnu_fbtype)
 
+// Exclusive local console graphics. Rows contain native XRGB8888 pixels.
+#define FNU_FB_MAX_BYTES (256 * 1024)
+struct fnu_fbrows {
+    uint64 pixels;
+    uint32 width, first, count;
+};
+struct fnu_fbevent {
+    int key, dx, dy, wheel;
+    uint32 buttons;
+};
+#define FNU_FBCLAIM _IO('F', 107)
+#define FNU_FBROWS _IOW('F', 108, struct fnu_fbrows)
+#define FNU_FBEVENT _IOR('F', 109, struct fnu_fbevent)
+#define FNU_FBRELEASE _IO('F', 110)
+
 struct fnu_video_info {
     int vi_mode;
     int vi_flags;
@@ -977,13 +992,7 @@ struct fnu_msg {
 #define FNU_PT_GET_EVENT_MASK 17
 #define FNU_PT_GET_PROCESS_STATE 18
 #define FNU_PT_FIRSTMACH 32
-#define FNU_PT_STEP (FNU_PT_FIRSTMACH + 0)
-#define FNU_PT_GETREGS (FNU_PT_FIRSTMACH + 1)
-#define FNU_PT_SETREGS (FNU_PT_FIRSTMACH + 2)
-#define FNU_PT_GETFPREGS (FNU_PT_FIRSTMACH + 3)
-#define FNU_PT_SETFPREGS (FNU_PT_FIRSTMACH + 4)
-#define FNU_PT_GETDBREGS (FNU_PT_FIRSTMACH + 5)
-#define FNU_PT_SETDBREGS (FNU_PT_FIRSTMACH + 6)
+#include <abi/ptrace.h>
 
 struct fnu_ptrace_event {
   int32_t pe_set_event;
@@ -1000,23 +1009,8 @@ struct fnu_ptrace_state {
 #define FNU_PTRACE_SCX 0x0400
 #define FNU_PTRACE_HWBP 0x0800
 
-struct fnu_dbregs {
-  uint64_t dr[8];
-};
-
-struct fnu_fpregs {
-  uint8_t image[512];
-};
 
 #define FNU_PT_CONTINUE_HERE 1
-
-struct fnu_regs {
-  uint64_t rax, rbx, rcx, rdx, rbp, rsi, rdi;
-  uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
-  uint64_t rip, rflags, rsp;
-  uint64_t cs, ss;
-};
-
 #define FNU_PT_IO_READ 0
 #define FNU_PT_IO_WRITE 1
 

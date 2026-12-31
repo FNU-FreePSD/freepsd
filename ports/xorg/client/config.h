@@ -1,0 +1,37 @@
+#pragma once
+#define HAVE_STDINT_H 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STDIO_H 1
+#define HAVE_STDARG_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_FCNTL_H 1
+#define HAVE_STRING_H 1
+#define HAVE_STRINGS_H 1
+#define HAVE_SYS_IOCTL_H 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_SYS_WAIT_H 1
+#define HAVE_SYS_SOCKET_H 1
+#define HAVE_SYS_STAT_H 1
+#define HAVE_SYS_SELECT_H 1
+#define HAVE_TERMIOS_H 1
+#define HAVE_REALLOCARRAY 1
+#define HAVE_STRLCPY 1
+#define HAVE_STRCASECMP 1
+#define HAVE_SOCKLEN_T 1
+#define HAVE_SETSID 1
+#define HAVE_UNSETENV 1
+#define HAVE_NANOSLEEP 1
+#define STDC_HEADERS 1
+#define TIME_WITH_SYS_TIME 1
+#define UNIXCONN 1
+#define USE_POLL 1
+#define X11_DATADIR "/usr/share/X11"
+#define XERRORDB X11_DATADIR "/XErrorDB"
+#define XKEYSYMDB X11_DATADIR "/XKeysymDB"
+#define XLOCALEDIR X11_DATADIR "/locale"
+#define XLOCALEDATADIR XLOCALEDIR
+#define XLOCALELIBDIR XLOCALEDIR
+#define XCB_QUEUE_BUFFER_SIZE 16384
+#define NO_TCP_H 1

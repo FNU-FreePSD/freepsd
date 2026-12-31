@@ -1,0 +1,6 @@
+#ifndef FREEPSD_ABI_SYSCALL_H
+#define FREEPSD_ABI_SYSCALL_H
+
+#define T_SYSCALL 0x30
+
+#endif

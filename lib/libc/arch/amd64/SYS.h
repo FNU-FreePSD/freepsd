@@ -6,7 +6,7 @@
 #include "inc/syscall.h"
 
 
-#define T_SYSCALL 0x30
+#include <abi/syscall.h>
 
 #define PINSYSCALL(sysno, label)
 

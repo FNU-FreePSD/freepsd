@@ -2,7 +2,7 @@
 // halted and quiet before any driver. firmware, ты заебал
 #include "defs.h"
 #include "pci.h"
-#include "x86.h"
+#include <machine/cpu.h>
 #include "ehcireg.h"
 #include "xhcireg.h"
 

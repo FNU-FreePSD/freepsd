@@ -1,5 +1,5 @@
 // C11 THREADS
-// own stack, block at %fs; join waits on a word the system clears
+// own stack, thread block, join waits on a word the system clears
 #include <sys/param.h>
 #include <errno.h>
 #include <stdlib.h>

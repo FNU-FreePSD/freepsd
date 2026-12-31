@@ -335,7 +335,9 @@ void storage_mountroot(uint ramdisk) {
     root_mount_timeout = found;
   if (uuid != 0)
     root_await(uuid, by_partuuid, uuid, &part);
+#ifndef FNU_NO_HIBERNATE
   hibernate_resume(storage_swap_device());
+#endif
   if (from != 0) {
     if (root_options(kgetenv("vfs.root.mountfrom.options"), &ro, &nosuid) == 0 &&
         root_list(from, ro, nosuid) == 0)

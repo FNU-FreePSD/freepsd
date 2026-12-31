@@ -1,11 +1,12 @@
 #include <signal.h>
 #include <stdio.h>
+#include <sys/param.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/sysctl.h>
 
-#define PAGE 4096
+#define PAGE PAGE_SIZE
 
 // hibtest [-r] [pages] &, sysctl hw.acpi.sleep=4, kill -USR1 after the wake
 // -r: noise that does not compress
