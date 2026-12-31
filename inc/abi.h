@@ -333,6 +333,11 @@ struct fnu_fbrows {
     uint64 pixels;
     uint32 width, first, count;
 };
+// Tightly packed rows starting at (x, y), subject to the same byte limit.
+struct fnu_fbrect {
+    uint64 pixels;
+    uint32 x, y, width, height;
+};
 struct fnu_fbevent {
     int key, dx, dy, wheel;
     uint32 buttons;
@@ -341,6 +346,7 @@ struct fnu_fbevent {
 #define FNU_FBROWS _IOW('F', 108, struct fnu_fbrows)
 #define FNU_FBEVENT _IOR('F', 109, struct fnu_fbevent)
 #define FNU_FBRELEASE _IO('F', 110)
+#define FNU_FBRECT _IOW('F', 111, struct fnu_fbrect)
 
 struct fnu_video_info {
     int vi_mode;

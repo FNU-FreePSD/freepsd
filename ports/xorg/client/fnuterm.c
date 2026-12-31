@@ -16,6 +16,8 @@
 #include <util.h>
 #include "teken.h"
 
+#define HISTORY_ROWS 512
+
 struct cell {
     teken_char_t ch;
     teken_attr_t attr;
@@ -27,7 +29,8 @@ struct terminal {
     GC gc;
     XFontStruct *font;
     teken_t parser;
-    struct cell *cells;
+    struct cell *cells, *history;
+    int head, saved, offset;
     int master, cols, rows, cw, ch, bar, width, height;
     int drag_x, drag_y;
     int hidden, dirty, moving, focused;
@@ -60,6 +63,18 @@ static void copy(void *arg, const teken_rect_t *r, const teken_pos_t *p)
     if (p->tp_row + rows > t->rows || p->tp_col + cols > t->cols ||
         r->tr_end.tp_row > t->rows || r->tr_end.tp_col > t->cols)
         return;
+    /* Save only lines displaced by a full-screen upward scroll. */
+    if (!p->tp_row && !p->tp_col && cols == t->cols &&
+        r->tr_end.tp_row == t->rows && r->tr_begin.tp_row) {
+        for (int i = 0; i < r->tr_begin.tp_row; i++) {
+            struct cell *line = t->history + t->head * T_NUMCOL;
+            memset(line, 0, T_NUMCOL * sizeof(*line));
+            memcpy(line, t->cells + i * t->cols, cols * sizeof(*line));
+            t->head = (t->head + 1) % HISTORY_ROWS;
+            if (t->saved < HISTORY_ROWS) t->saved++;
+            if (t->offset && t->offset < t->saved) t->offset++;
+        }
+    }
     for (int i = 0; i < rows; i++) {
         int row = p->tp_row > r->tr_begin.tp_row ? rows - 1 - i : i;
         struct cell *from = t->cells + (r->tr_begin.tp_row + row) * t->cols + r->tr_begin.tp_col;
@@ -109,7 +124,8 @@ static void resize(struct terminal *t, int width, int height)
     t->dirty = 1;
     int cols = width / t->cw;
     int rows = (height - t->bar) / t->ch;
-    if (cols < 1 || rows < 1 || cols > T_NUMCOL || rows > 512)
+    if (cols > T_NUMCOL) cols = T_NUMCOL;
+    if (cols < 1 || rows < 1 || rows > 512)
         return;
     if (cols == t->cols && rows == t->rows)
         return;
@@ -155,7 +171,10 @@ static void draw(struct terminal *t)
         int col = 0;
         while (col < t->cols) {
             XChar2b text[T_NUMCOL];
-            struct cell *row = t->cells + y * t->cols;
+            int index = y - t->offset;
+            struct cell *row = index < 0 ?
+                t->history + ((t->head + index + HISTORY_ROWS) % HISTORY_ROWS) * T_NUMCOL :
+                t->cells + index * t->cols;
             teken_attr_t attr = row[col].attr;
             int first = col;
             while (col < t->cols && !memcmp(&attr, &row[col].attr, sizeof(attr))) {
@@ -183,7 +202,7 @@ static void draw(struct terminal *t)
                 XDrawLine(d, w, gc, x, y0 + t->ch - 1, col * t->cw - 1, y0 + t->ch - 1);
         }
     }
-    if (!t->hidden) {
+    if (!t->hidden && !t->offset) {
         XSetForeground(d, gc, palette[15]);
         XDrawRectangle(d, w, gc, cursor->tp_col * t->cw, bar + cursor->tp_row * t->ch,
                        t->cw - 1, t->ch - 1);
@@ -254,9 +273,17 @@ static int handle(struct terminal *t, XEvent *event)
         resize(t, event->xconfigure.width, event->xconfigure.height);
         break;
     case KeyPress:
+        t->offset = 0;
+        t->dirty = 1;
         key(t, &event->xkey);
         break;
     case ButtonPress:
+        if (event->xbutton.button == Button4 || event->xbutton.button == Button5) {
+            t->offset += event->xbutton.button == Button4 ? 3 : -3;
+            if (t->offset < 0) t->offset = 0;
+            if (t->offset > t->saved) t->offset = t->saved;
+            t->dirty = 1;
+        }
         if (event->xbutton.button != Button1)
             break;
         XRaiseWindow(d, w);
@@ -300,6 +327,8 @@ int main(void)
     t.bar = t.ch + t.cw;
     int screen = DefaultScreen(d);
     int width = DisplayWidth(d, screen), height = DisplayHeight(d, screen);
+    t.history = calloc(HISTORY_ROWS * T_NUMCOL, sizeof(*t.history));
+    if (!t.history) err(1, "scrollback");
     resize(&t, width * 3 / 4 / t.cw * t.cw, (height * 3 / 4 - t.bar) / t.ch * t.ch + t.bar);
     if (!t.cells)
         errx(1, "unsupported screen size");
@@ -355,6 +384,7 @@ int main(void)
 done:
     close(t.master);
     XCloseDisplay(d);
+    free(t.history);
     free(t.cells);
     return 0;
 }

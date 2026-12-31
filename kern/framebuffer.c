@@ -522,14 +522,19 @@ void framebuffer_draw_cell(int cell_index, vtcell_t cell) {
   fb_present();
 }
 
-int framebuffer_rows_write(uint w, uint first, uint count, const void *data) {
-  if (!canvas || bytes_per_pixel != 4 || width != w || first >= height || count > height - first)
+int framebuffer_rect_write(uint x, uint y, uint w, uint h, const void *data) {
+  if (!canvas || bytes_per_pixel != 4 || x >= width || w > width - x ||
+      y >= height || h > height - y)
     return FNU_ERR_INVALID;
-  for (uint row = 0; row < count; row++)
-    memmove(canvas + (uint64_t)(first + row) * pitch,
+  for (uint row = 0; row < h; row++)
+    memmove(canvas + (uint64_t)(y + row) * pitch + x * 4,
             (const uchar *)data + (uint64_t)row * w * 4, w * 4);
-  mark_dirty(first, first + count, 0, w * 4);
-  fb_present();
+  if (on_gpu)
+    virtio_gpu_flush_rect(x, y, w, h);
+  else {
+    mark_dirty(y, y + h, x * 4, (x + w) * 4);
+    fb_present();
+  }
   return 0;
 }
 

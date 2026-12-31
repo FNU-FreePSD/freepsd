@@ -1,6 +1,7 @@
 #include "inputstr.h"
 #include "scrnintstr.h"
 #include "pixmapstr.h"
+#include "damage.h"
 #include "os.h"
 #include <sys/ioctl.h>
 #include <fcntl.h>
@@ -12,7 +13,8 @@
 static int console = -1;
 static DeviceIntPtr mouse_device, keyboard;
 static OsTimerPtr timer;
-static unsigned char *previous;
+static DamagePtr damage;
+static unsigned char *packed;
 static int width, height;
 static unsigned buttons;
 static ValuatorMask *motion;
@@ -26,9 +28,9 @@ void fnu_display(int *w, int *h)
         FatalError("Cannot acquire a 32-bit OpenProninx console\n");
     *w = width = info.fb_width;
     *h = height = info.fb_height;
-    previous = malloc((size_t)width * height * 4);
-    if (!previous)
-        FatalError("Cannot allocate the display shadow\n");
+    packed = malloc(FNU_FB_MAX_BYTES);
+    if (!packed)
+        FatalError("Cannot allocate console transfer buffer\n");
 }
 
 static void input(void)
@@ -70,37 +72,60 @@ static void input(void)
     }
 }
 
-static void present(Bool full)
+static void present(PixmapPtr pixmap, int x, int y, int w, int h)
 {
+    size_t bytes = (size_t)w * 4;
+    int limit = FNU_FB_MAX_BYTES / bytes;
+    const unsigned char *src = (unsigned char *)pixmap->devPrivate.ptr +
+        (size_t)y * pixmap->devKind + x * 4;
+    if (!limit)
+        FatalError("Console scanline too wide\n");
+    while (h > 0) {
+        int count = h < limit ? h : limit;
+        const unsigned char *data = src;
+        if (bytes != pixmap->devKind && count > 1) {
+            for (int i = 0; i < count; i++)
+                memcpy(packed + i * bytes, src + i * pixmap->devKind, bytes);
+            data = packed;
+        }
+        struct fnu_fbrect rect = {(uintptr_t)data, x, y, w, count};
+        if (ioctl(console, FNU_FBRECT, &rect) < 0)
+            FatalError("Console update failed: %s\n", strerror(errno));
+        src += count * pixmap->devKind;
+        y += count;
+        h -= count;
+    }
+}
+
+static void present_damage(void)
+{
+    RegionPtr region = DamageRegion(damage);
+    if (!RegionNotEmpty(region))
+        return;
     ScreenPtr screen = screenInfo.screens[0];
     PixmapPtr pixmap = screen->GetScreenPixmap(screen);
-    unsigned char *pixels = pixmap->devPrivate.ptr;
-    size_t stride = width * 4;
-    if (pixmap->devKind != stride || pixmap->drawable.height != height)
-        FatalError("Unsupported console pixmap layout\n");
-    for (int y = 0; y < height;) {
-        size_t offset = y * stride;
-        if (!full && !memcmp(previous + offset, pixels + offset, stride)) {
-            y++;
-            continue;
-        }
-        int count = 1;
-        while (y + count < height && (count + 1) * stride <= FNU_FB_MAX_BYTES &&
-               (full || memcmp(previous + offset + count * stride,
-                               pixels + offset + count * stride, stride)))
-            count++;
-        struct fnu_fbrows rows = {(uintptr_t)(pixels + offset), width, y, count};
-        if (ioctl(console, FNU_FBROWS, &rows) < 0)
-            FatalError("Console update failed: %s\n", strerror(errno));
-        memcpy(previous + offset, pixels + offset, count * stride);
-        y += count;
+    int count = RegionNumRects(region);
+    BoxPtr boxes = RegionRects(region);
+    /* Bound ioctl and synchronous GPU flush counts for fragmented regions. */
+    if (count > 8) {
+        boxes = RegionExtents(region);
+        count = 1;
     }
+    for (int i = 0; i < count; i++) {
+        int x = boxes[i].x1 < 0 ? 0 : boxes[i].x1;
+        int y = boxes[i].y1 < 0 ? 0 : boxes[i].y1;
+        int right = boxes[i].x2 > width ? width : boxes[i].x2;
+        int bottom = boxes[i].y2 > height ? height : boxes[i].y2;
+        if (right > x && bottom > y)
+            present(pixmap, x, y, right - x, bottom - y);
+    }
+    DamageEmpty(damage);
 }
 
 static CARD32 refresh(OsTimerPtr t, CARD32 now, void *data)
 {
     input();
-    present(FALSE);
+    present_damage();
     return 16;
 }
 
@@ -112,7 +137,16 @@ void fnu_start(DeviceIntPtr p, DeviceIntPtr k)
     motion = valuator_mask_new(2);
     if (!motion)
         FatalError("Could not allocate pointer state\n");
-    present(TRUE);
+    ScreenPtr screen = screenInfo.screens[0];
+    PixmapPtr pixmap = screen->GetScreenPixmap(screen);
+    if (pixmap->devKind != width * 4 || pixmap->drawable.height != height)
+        FatalError("Unsupported console pixmap layout\n");
+    /* Internal drawing includes the software cursor and its saved background. */
+    damage = DamageCreate(NULL, NULL, DamageReportNone, TRUE, screen, NULL);
+    if (!damage)
+        FatalError("Cannot track display changes\n");
+    DamageRegister(&pixmap->drawable, damage);
+    present(pixmap, 0, 0, width, height);
     timer = TimerSet(NULL, 0, 16, refresh, NULL);
 }
 
@@ -121,8 +155,11 @@ void fnu_stop(void)
     TimerFree(timer);
     timer = NULL;
     valuator_mask_free(&motion);
-    free(previous);
-    previous = NULL;
+    if (damage)
+        DamageDestroy(damage);
+    damage = NULL;
+    free(packed);
+    packed = NULL;
     if (console >= 0) {
         ioctl(console, FNU_FBRELEASE, 0);
         close(console);

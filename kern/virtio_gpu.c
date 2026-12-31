@@ -1,4 +1,5 @@
 #include "virtio_gpu.h"
+#include "inc/bootinfo.h"
 #include "defs.h"
 #include "driver.h"
 #include "malloc.h"
@@ -259,6 +260,12 @@ static int gpu_display_size(struct vtgpu_softc *sc, uint *w, uint *h) {
   struct virtio_gpu_resp_display_info resp_info;
   int s;
 
+  // The host's preferred scanout must not override an explicit boot mode.
+  *w = framebuffer_boot_width();
+  *h = framebuffer_boot_height();
+  if (framebuffer_mode_source_code() == FNU_FB_SOURCE_BUILD && *w && *h)
+    return 0;
+
   memset(&cmd_info, 0, sizeof(cmd_info));
   cmd_info.type = VIRTIO_GPU_CMD_GET_DISPLAY_INFO;
   memset(&resp_info, 0, sizeof(resp_info));
@@ -272,8 +279,6 @@ static int gpu_display_size(struct vtgpu_softc *sc, uint *w, uint *h) {
         *h = resp_info.pmodes[s].rect.height;
         return 0;
       }
-  *w = framebuffer_boot_width();
-  *h = framebuffer_boot_height();
   return *w != 0 && *h != 0 ? 0 : -1;
 }
 
