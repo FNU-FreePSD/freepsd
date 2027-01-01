@@ -38,13 +38,15 @@ say root
 expect 'Password:'
 say root
 expect 'ROOT LOGIN ON ttyu0'
-expect 'vtnet0: inet .*leased'
+expect "${RV_TEST_NIC:-vtnet0}: inet .*leased"
 expect 'vtgpu: [0-9]+x[0-9]+, 32 bit'
 expect "SCHED: ${RV_TEST_CPUS:-2} cpus"
 say 'echo shell-pipe | tr a-z A-Z'
 expect 'SHELL-PIPE'
 say '/usr/tests/pipetest'
 expect 'pipetest: all ok'
+say '/usr/tests/exectest'
+expect 'exectest: ok'
 say '/usr/tests/inettest'
 expect 'inettest: ok'
 if [ "$phase" = ram ]; then

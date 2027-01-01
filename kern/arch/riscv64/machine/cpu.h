@@ -25,3 +25,4 @@ static inline uint64_t cpu_counter_hz(void) { return TIMEBASE; }
 static inline void cpu_intr_window(void) { cpu_intr_enable(); cpu_relax(); cpu_intr_disable(); }
 static inline void cpu_cache_flush(void) { __asm__ volatile("fence.i" ::: "memory"); }
 static inline void cpu_halt(void) { __asm__ volatile("wfi"); }
+void cpu_park_halt(void);

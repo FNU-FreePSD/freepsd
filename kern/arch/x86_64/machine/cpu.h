@@ -27,4 +27,5 @@ static inline void cpu_intr_window(void) { __asm __volatile("sti; pause; cli"); 
 static inline void cpu_cache_flush(void) { wbinvd(); }
 static inline void cpu_halt(void) { __asm __volatile("cli; hlt"); }
 
+static inline void cpu_park_halt(void) { cpu_halt(); }
 #endif

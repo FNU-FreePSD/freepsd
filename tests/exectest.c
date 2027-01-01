@@ -30,6 +30,9 @@ static void check(int ok, const char *what) {
 __attribute__((noinline)) static int marker(void) { return 0x34; }
 
 static int (*volatile marker_p)(void) = marker;
+#ifdef FNU_DB_EXEC
+static volatile int watched;
+#endif
 
 static int pristine(void) {
   int i;
@@ -169,14 +172,45 @@ static void poke(void) {
   check(ptrace(PT_GETFPREGS, pid, (uintptr_t)&fp, 0) == 0 &&
             ptrace(PT_SETFPREGS, pid, (uintptr_t)&fp, 0) == 0,
         "round trip floating-point registers");
-  check(ptrace(PT_GETDBREGS, pid, (uintptr_t)&db, 0) == 0 &&
-            ptrace(PT_SETDBREGS, pid, (uintptr_t)&db, 0) == 0,
-        "round trip debug registers");
+  int dbg = ptrace(PT_GETDBREGS, pid, (uintptr_t)&db, 0);
+#ifdef FNU_DB_EXEC
+  if (dbg == -1 && errno == EOPNOTSUPP)
+    check(ptrace(PT_SETDBREGS, pid, (uintptr_t)&db, 0) == -1 && errno == EOPNOTSUPP,
+          "firmware has no debug triggers");
+  else
+#endif
+    check(dbg == 0 && ptrace(PT_SETDBREGS, pid, (uintptr_t)&db, 0) == 0,
+          "round trip debug registers");
   errno = 0;
   word = ptrace(PT_READ_I, pid, at, 0);
   check(errno == 0, "the debugger reads the text");
   word = patch_marker(word);
   check(ptrace(PT_WRITE_I, pid, at, word) == 0, "and writes into it");
+#ifdef FNU_DB_EXEC
+  if (dbg == 0) {
+    db.dr[0] = (uintptr_t)&watched;
+    for (int i = 0; i < 2; i++) {
+      int access = i ? FNU_DB_LOAD : FNU_DB_STORE;
+      db.dr[1] = access;
+      check(ptrace(PT_SETDBREGS, pid, (uintptr_t)&db, 0) == 0 &&
+            ptrace(PT_CONTINUE, pid, 1, 0) == 0 &&
+            waitpid(pid, &status, 0) == pid && WIFSTOPPED(status) &&
+            WSTOPSIG(status) == SIGTRAP &&
+            ptrace(PT_GETDBREGS, pid, (uintptr_t)&db, 0) == 0 &&
+            db.dr[2] == (uint64_t)access,
+            i ? "SBI hardware load trigger" : "SBI hardware store trigger");
+    }
+    db.dr[0] = at;
+    db.dr[1] = FNU_DB_EXEC;
+    check(ptrace(PT_SETDBREGS, pid, (uintptr_t)&db, 0) == 0 &&
+          ptrace(PT_CONTINUE, pid, 1, 0) == 0 &&
+          waitpid(pid, &status, 0) == pid && WIFSTOPPED(status) &&
+          WSTOPSIG(status) == SIGTRAP &&
+          ptrace(PT_GETREGS, pid, (uintptr_t)&regs, 0) == 0 && regs.pc == at &&
+          ptrace(PT_GETDBREGS, pid, (uintptr_t)&db, 0) == 0 && db.dr[2] == FNU_DB_EXEC,
+          "SBI hardware execution trigger");
+  }
+#endif
   ptrace(PT_CONTINUE, pid, (uintptr_t)1, 0);
   check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
             WEXITSTATUS(status) == 0x77,
@@ -191,8 +225,14 @@ int main(int argc, char **argv) {
 
   if (argc > 1 && strcmp(argv[1], "pristine") == 0)
     return pristine() ? 0 : 1;
-  if (argc > 1 && strcmp(argv[1], "marker") == 0)
+  if (argc > 1 && strcmp(argv[1], "marker") == 0) {
+#ifdef FNU_DB_EXEC
+    watched = 42;
+    if (watched != 42)
+      return 1;
+#endif
     return marker_p();
+  }
   if (argc > 1 && strcmp(argv[1], "wait") == 0) {
     write(1, "r", 1);
     for (;;)

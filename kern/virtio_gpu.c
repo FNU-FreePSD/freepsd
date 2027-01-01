@@ -318,6 +318,14 @@ static int gpu_mode(struct vtgpu_softc *sc, uint w, uint h) {
   return 0;
 }
 
+int virtio_gpu_resume_transport(void) {
+  struct vtgpu_softc *sc = console_gpu;
+  if (!sc || !sc->transport || gpu_resource_up(sc, sc->width, sc->height))
+    return -1;
+  virtio_gpu_flush_all();
+  return 0;
+}
+
 int virtio_gpu_attach_transport(gpu_transport_fn fn) {
   static struct vtgpu_softc gpu;
   uint w, h;

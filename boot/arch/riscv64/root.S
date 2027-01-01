@@ -6,3 +6,8 @@ root_start:
 .incbin ROOT_IMAGE
 #endif
 root_end:
+#ifdef RV_INSTALLER
+.globl rv_installer
+rv_installer:
+.byte 1
+#endif

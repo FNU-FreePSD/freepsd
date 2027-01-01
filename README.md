@@ -3,6 +3,8 @@
 FreePSD also has an experimental [RISC-V port for QEMU virt](doc/RISCV64.md).
 Run `bmake KERN_ARCH=riscv64 qemu` for a temporary RAM disk or
 `bmake KERN_ARCH=riscv64 qemu-disk` for persistent UFS2 storage.
+For guided installation use `qemu-install` with a new `RV_DISK`, then use
+`qemu-installed` with the same disk to boot its kernel through pflash.
 Use `qemu-gui` for the graphical console. Set `CPUS=4 RV_RAM=384M` to run four harts.
 The full system and installer instructions below apply to x86_64.
 

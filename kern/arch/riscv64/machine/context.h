@@ -6,6 +6,11 @@
 #include "fpu.h"
 struct machine_thread {
   uint64_t call_arg;
+  uintptr_t step_pc;
+  uint16_t step_saved;
+  int step_syscall;
+  uintptr_t db_addr;
+  uint db_access, db_hit;
   struct savefpu fpu;
 };
 

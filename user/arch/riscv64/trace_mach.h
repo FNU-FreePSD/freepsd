@@ -9,8 +9,8 @@ static inline int trace_callno(const struct fnu_regs *r) { return (int)r->x[17];
 static inline long trace_result(const struct fnu_regs *r) { return (long)r->x[10]; }
 
 static inline void trace_watch(struct fnu_dbregs *db, uint64_t address) {
-  (void)db;
-  (void)address;
+  db->dr[0] = address;
+  db->dr[1] = FNU_DB_STORE;
 }
 
 static inline void trace_print_step(int i, const struct fnu_regs *r, int64_t word) {

@@ -6,9 +6,11 @@
 void pci_read_bars(uint bus, uint dev, uint func, struct pci_device *out) {
   uint32_t cmd = pci_read32(bus, dev, func, PCI_REG_COMMAND);
   int b;
+  uint hdr = pci_read8(bus, dev, func, PCI_REG_HEADER_TYPE) & 127;
+  int bars = hdr == 0 ? 6 : hdr == 1 ? 2 : 0;
 
   pci_write32(bus, dev, func, PCI_REG_COMMAND, cmd & ~3u);
-  for (b = 0; b < 6; b++) {
+  for (b = 0; b < bars; b++) {
     uint offset = PCI_REG_BAR0 + b * 4;
     uint32_t lo = pci_read32(bus, dev, func, offset);
     uint32_t mask_lo, mask_hi = 0, hi = 0;
@@ -21,7 +23,7 @@ void pci_read_bars(uint bus, uint dev, uint func, struct pci_device *out) {
     } else {
       out->bar_is_io[b] = 0;
       base = lo & ~0xfU;
-      wide = (lo & 0x6) == 0x4;
+      wide = b + 1 < bars && (lo & 0x6) == 0x4;
     }
     if (wide) {
       hi = pci_read32(bus, dev, func, offset + 4);

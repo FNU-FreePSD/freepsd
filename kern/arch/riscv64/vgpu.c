@@ -36,6 +36,19 @@ static int command(void *cmd, uint n, void *out, uint size) {
   return 0;
 }
 
+void rv_gpu_resume(void) {
+  if (!native_width)
+    return;
+  memset(&control, 0, sizeof(control));
+  stopped = 0;
+  if (vio_open(&gpu, 16, 0) || vio_queue(&gpu, 0, &control))
+    panic("hibernate: cannot restart GPU");
+  control.avail.flags = 1;
+  vio_write(&gpu, 0x70, 15);
+  if (virtio_gpu_resume_transport())
+    panic("hibernate: cannot restore scanout");
+}
+
 void rv_gpu_init(void) {
   if (vio_open(&gpu, 16, 0) || vio_queue(&gpu, 0, &control))
     return;

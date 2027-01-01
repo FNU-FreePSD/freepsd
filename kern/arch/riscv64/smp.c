@@ -30,7 +30,7 @@ static long sbi_call(ulong ext, ulong fn, ulong arg, ulong base, ulong start, ul
   register ulong a7 __asm__("a7") = ext;
   __asm__ volatile("ecall" : "+r"(a0), "+r"(a1) :
                    "r"(a2), "r"(a3), "r"(a6), "r"(a7) : "memory");
-  return (long)a0;
+  return !a0 && ext == 0x48534d && fn == 2 ? (long)a1 : (long)a0;
 }
 
 void cpu_notify(struct cpu_info *c) {
@@ -66,8 +66,10 @@ void rv_secondary_main(void) {
 }
 
 void rv_start_harts(void) {
+  __atomic_store_n(&released, 0, __ATOMIC_RELEASE);
   online = 1UL << board.hart[0];
   for (int i = 1; i < ncpus; i++) {
+    cpus[i].park = cpus[i].parked = 0;
     bootstrap[i].sp = (uintptr_t)stacks[i - 1] + KSTACKSIZE;
     bootstrap[i].cpu = &cpus[i];
     cpu_barrier();
@@ -84,4 +86,23 @@ void rv_start_harts(void) {
 
 void rv_release_harts(void) {
   __atomic_store_n(&released, 1, __ATOMIC_RELEASE);
+}
+
+// A parked hart must leave its kernel stack before the image can overwrite it.
+void cpu_park_halt(void) {
+  cpu_intr_disable();
+  __atomic_fetch_and(&online, ~(1UL << board.hart[curcpu() - cpus]), __ATOMIC_RELEASE);
+  sbi_call(0x48534d, 1, 0, 0, 0, 0);
+  panic("SBI hart_stop returned");
+}
+
+void rv_wait_parked(void) {
+  for (int i = 1; i < ncpus; i++) {
+    ulong start = cpu_counter();
+    while (sbi_call(0x48534d, 2, board.hart[i], 0, 0, 0) != 1) {
+      if (cpu_counter() - start > timebase)
+        panic("hart %lu did not stop", board.hart[i]);
+      cpu_relax();
+    }
+  }
 }

@@ -56,7 +56,7 @@ static void receive(void) {
     vio_write(&nic, 0x50, 0);
 }
 
-void rv_net_init(void) {
+static void setup(int resume) {
   if (vio_open(&nic, 1, 1U << 5) || vio_queue(&nic, 0, &rx) || vio_queue(&nic, 1, &tx))
     return;
   strlcpy(iface.if_xname, "vtnet0", sizeof(iface.if_xname));
@@ -70,8 +70,23 @@ void rv_net_init(void) {
     rx.desc[i] = (struct vdesc){V2P(incoming[i]), sizeof(incoming[i]), VQ_WRITE, 0};
     vio_submit(&rx, i);
   }
-  plic_enable(nic.irq, receive);
+  if (!resume)
+    plic_enable(nic.irq, receive);
   vio_write(&nic, 0x70, 15);
-  if_attach(&iface);
+  if (!resume)
+    if_attach(&iface);
   vio_write(&nic, 0x50, 0);
+}
+
+void rv_net_init(void) { setup(0); }
+
+void rv_net_resume(void) {
+  if (!iface.if_transmit)
+    return;
+  busy = 0;
+  memset(&rx, 0, sizeof(rx));
+  memset(&tx, 0, sizeof(tx));
+  setup(1);
+  if (!(vio_read(&nic, 0x70) & 4))
+    panic("hibernate: cannot restart network");
 }

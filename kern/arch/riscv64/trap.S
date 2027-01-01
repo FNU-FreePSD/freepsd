@@ -95,3 +95,56 @@ sigcode:
 sigcoderet:
   unimp
 esigcode:
+
+// Save the kernel continuation in the image, away from the unpack stack.
+.section .bss
+.balign 16
+hib_context:
+  .skip 144
+.text
+.globl rv_savecpu
+rv_savecpu:
+  la t0, hib_context
+  sd ra, 0(t0)
+  sd sp, 8(t0)
+  sd tp, 16(t0)
+  csrr t1, satp
+  sd t1, 24(t0)
+  csrr t1, sstatus
+  sd t1, 32(t0)
+  csrr t1, sie
+  sd t1, 40(t0)
+  .irp n,0,1,2,3,4,5,6,7,8,9,10,11
+    sd s\n, (48+8*\n)(t0)
+  .endr
+  li a0, 0
+  ret
+
+// Code, scratch space and physical RAM are identity mapped on virt.
+.globl hib_switch
+hib_switch:
+  mv sp, a1
+  csrw satp, a0
+  sfence.vma
+  mv a0, a3
+  jr a2
+
+.globl hib_resume_jump
+hib_resume_jump:
+  fence.i
+  la t0, hib_context
+  ld t1, 24(t0)
+  csrw satp, t1
+  sfence.vma
+  ld ra, 0(t0)
+  ld sp, 8(t0)
+  ld tp, 16(t0)
+  ld t1, 32(t0)
+  csrw sstatus, t1
+  ld t1, 40(t0)
+  csrw sie, t1
+  .irp n,0,1,2,3,4,5,6,7,8,9,10,11
+    ld s\n, (48+8*\n)(t0)
+  .endr
+  # a0 carries the new boot hart and PLIC context from the unpack stack.
+  ret

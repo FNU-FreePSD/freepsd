@@ -336,6 +336,10 @@ void storage_mountroot(uint ramdisk) {
   if (uuid != 0)
     root_await(uuid, by_partuuid, uuid, &part);
 #ifndef FNU_NO_HIBERNATE
+  if (!uuid) {
+    root_holds_wait();
+    blockdev_publish_all();
+  }
   hibernate_resume(storage_swap_device());
 #endif
   if (from != 0) {

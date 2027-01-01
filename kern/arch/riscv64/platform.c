@@ -207,7 +207,14 @@ void system_halt(int howto) {
   }
   printf("Powering system off\n");
   if (how == FNU_HALT_POWEROFF)
-    sbi_ext(0x53525354UL, 0, 0, 0);
+    rv_poweroff();
+  sbi(8, 0);
+  for (;;)
+    cpu_halt();
+}
+
+void rv_poweroff(void) {
+  sbi_ext(0x53525354UL, 0, 0, 0);
   sbi(8, 0);
   for (;;)
     cpu_halt();
@@ -215,6 +222,7 @@ void system_halt(int howto) {
 
 static int panic_reboot_wait_time = 15;
 void shutdown_sysctl(void) {
+  rv_hibernate_init();
   int n;
   if (getenv_int("kern.panic_reboot_wait_time", &n) && n >= -1)
     panic_reboot_wait_time = n;
@@ -246,24 +254,27 @@ void platform_intr_init(void) {}
 void platform_report(void) {}
 void platform_start_cpus(void) { rv_start_harts(); }
 void platform_devices(void) {}
-void platform_attach(void) {}
 void platform_threads(void) {
   kthread_create(sbi_input, 0, 0, "sbiinput");
 }
 int platform_pm_trace(void) { return 0; }
-void platform_suspend_timer(void) {}
+void platform_suspend_timer(void) { rv_io_stop(); }
 void platform_console_intr(void) {
   uartintr_enable();
   uart_announce();
 }
+extern char rv_installer[] __attribute__((weak));
+
 void platform_storage_init(void) {
   rv_net_init();
   rv_gpu_init();
   rv_input_init();
-  if (bi.modules == 0 && virtio_blk_init() < 0)
+  if ((bi.modules == 0 || rv_installer) && virtio_blk_init() < 0)
     panic("no usable writable VirtIO block device");
 }
 void platform_run(void) {
+  __asm__ volatile("csrs sie, %0" :: "r"(34UL));
+  timer_arm();
   rv_release_harts();
   scheduler();
 }
@@ -293,7 +304,8 @@ void rv_boot(ulong hart, const void *dtb) {
     bi.module[0].base = V2P(root_start);
     bi.module[0].size = image_size;
     strlcpy(bi.module[0].name, "ramdisk", sizeof(bi.module[0].name));
-    strlcpy(bi.env, "boot_ramdisk=YES", sizeof(bi.env));
+    static const char live[] = "boot_ramdisk=YES\0boot_install=YES";
+    memcpy(bi.env, live, rv_installer ? sizeof(live) : sizeof("boot_ramdisk=YES"));
   }
   kmain(&bi);
   for (;;)

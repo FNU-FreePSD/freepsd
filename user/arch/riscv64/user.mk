@@ -25,3 +25,5 @@ LIB_c_EXTRA=third_party/compiler-rt/builtins/fp_mode.c \
 	third_party/compiler-rt/builtins/fixtfdi.c \
 	third_party/compiler-rt/builtins/fixunstfdi.c \
 	third_party/compiler-rt/builtins/powitf2.c
+RV_PAYLOAD=boot/install.img
+PROG_fnuinstall_CFLAGS=-DFNU_INSTALL_FILE='"/${RV_PAYLOAD}"'

@@ -693,6 +693,7 @@ ${KERNEL_BOOT}: ${KERNEL}
 ${PRONINX_IMG}: ${BOOT_INPUTS} ${KERNEL_BOOT} ${FS_IMG} ${OBJDIR}/root.stamp ${MKIMG} ${IMAGE_BUILDER} tools/mkufs.sh
 	@mkdir -p ${.TARGET:H}
 	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${IMAGE_BUILDER} ${MKIMG} ${.TARGET} ${IMAGE_ARGS} ${ROOT_TREE} "$$(cat ${ROOT_UUID})"
+.if !defined(RV_BOOT)
 installer: ${OBJDIR}/INSTALL.img
 ${OBJDIR}/INSTALL.img: ${PRONINX_IMG}
 	@set -eu; tree=$$(mktemp -d); trap 'rm -rf "$$tree" "${.TARGET}.tmp"' EXIT; \
@@ -700,6 +701,7 @@ ${OBJDIR}/INSTALL.img: ${PRONINX_IMG}
 	printf '%s\n' boot_install=YES boot_ramdisk=YES autoboot_delay=NO > "$$tree/boot/loader.conf"; \
 	ROOT_MB=${ROOT_MB} SWAP_MB=${SWAP_MB} sh ${IMAGE_BUILDER} ${MKIMG} ${.TARGET}.tmp ${IMAGE_ARGS} "$$tree" "$$(cat ${ROOT_UUID})"; \
 	mv ${.TARGET}.tmp ${.TARGET}
+.endif
 ci: ${IMAGES}
 	test -s ${PRONINX_IMG}
 	test -s ${FS_IMG}

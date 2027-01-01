@@ -8,6 +8,7 @@
 #include "param.h"
 #include "mutex.h"
 #include "signal_frame.h"
+#include "ptrace_mach.h"
 #include <machine/frame.h>
 
 // default actions
@@ -180,6 +181,10 @@ static int issignal(struct proc *p) {
     // traced: the tracer chooses
     if (p->p_p->traced && sig != FNU_SIG_KILL) {
       sig_forget(p, sig);
+#ifdef FNU_PT_SOFTSTEP
+      // An asynchronous signal can arrive before the breakpoint is hit.
+      ptrace_clear(p);
+#endif
       sig = proc_trace_stop(sig);
       if (!p->p_p->traced || !sig_valid(sig))
         continue;

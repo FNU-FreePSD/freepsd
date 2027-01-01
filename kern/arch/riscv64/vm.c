@@ -5,6 +5,7 @@
 #include "uvm.h"
 #include <machine/pte.h>
 
+static pte_t ecam[512] __aligned(PGSIZE);
 static pte_t root[512] __aligned(PGSIZE);
 static pte_t ram[512] __aligned(PGSIZE);
 static pte_t heap[512] __aligned(PGSIZE);
@@ -18,6 +19,13 @@ void hat_switch(pte_t *pgdir) {
 }
 
 void hat_kern_setup(void) {
+  if (board.ecam_size && board.pci_size) {
+    root[PCI_ALIAS >> 30] = rv_pte(ecam, 0);
+    for (ulong off = 0; off < board.ecam_size; off += 2UL << 20)
+      ecam[off >> 21] = rv_pte((void *)(board.ecam + off), R | W | A | D);
+    root[(PCI_ALIAS + board.pci_mem) >> 30] =
+        rv_pte((void *)board.pci_mem, R | W | A | D);
+  }
   root[VIRTIO_VA >> 30] = rv_pte(io, 0);
   io[(VIRTIO_VA >> 21) & 511] = rv_pte(devices, 0);
   for (uint i = 0; i < board.slots; i++)
@@ -149,8 +157,10 @@ char *hat_kunmap(uintptr_t va) {
 }
 /* Device MMIO is mapped in the direct map for the addresses we use. */
 void *ioremap(uint64_t pa, uint64_t size) {
-  (void)size;
-  return (void *)(uintptr_t)pa;
+  if (size && pa >= board.pci_mem && size <= board.pci_size &&
+      pa - board.pci_mem <= board.pci_size - size)
+    return (void *)(PCI_ALIAS + pa);
+  return 0;
 }
 void *ioremap_wc(uint64_t pa, uint64_t size) { return ioremap(pa, size); }
 void tlb_flush_local(void) { __asm__ volatile("sfence.vma; fence.i" ::: "memory"); }

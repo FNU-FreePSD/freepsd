@@ -8,7 +8,7 @@ struct input {
   struct vio dev;
   struct vqueue events, status;
   struct input_event packet[VQ_N];
-  int mouse;
+  int mouse, active;
 };
 static struct input devices[2];
 static keyboard_t kbd;
@@ -133,9 +133,30 @@ void rv_input_init(void) {
       d->events.desc[i] = (struct vdesc){V2P(&d->packet[i]), sizeof(d->packet[i]), VQ_WRITE, 0};
       vio_submit(&d->events, i);
     }
+    d->active = 1;
     plic_enable(d->dev.irq, j ? second : first);
     vio_write(&d->dev, 0x70, 15);
     vio_write(&d->dev, 0x50, 0);
     printf("VirtIO input: %s\n", d->mouse ? "mouse" : "keyboard");
+  }
+}
+
+void rv_input_resume(void) {
+  for (uint j = 0; j < nitems(devices); j++) {
+    struct input *d = &devices[j];
+    if (!d->active)
+      continue;
+    uint slot = ((uintptr_t)d->dev.regs - VIRTIO_VA) / PGSIZE;
+    memset(&d->events, 0, sizeof(d->events));
+    memset(&d->status, 0, sizeof(d->status));
+    if (vio_open_next(&d->dev, 18, 0, slot) || vio_queue(&d->dev, 0, &d->events) ||
+        vio_queue(&d->dev, 1, &d->status))
+      panic("hibernate: cannot restart input");
+    for (uint i = 0; i < VQ_N; i++) {
+      d->events.desc[i] = (struct vdesc){V2P(&d->packet[i]), sizeof(d->packet[i]), VQ_WRITE, 0};
+      vio_submit(&d->events, i);
+    }
+    vio_write(&d->dev, 0x70, 15);
+    vio_write(&d->dev, 0x50, 0);
   }
 }

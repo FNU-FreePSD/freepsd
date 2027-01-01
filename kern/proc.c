@@ -1348,6 +1348,7 @@ void scheduler(void) {
       cpu_cache_flush();
       c->parked = 1;
       wakeup(&parked_chan);
+      cpu_park_halt();
       for (;;)
         cpu_halt();
     }

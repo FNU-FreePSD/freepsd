@@ -9,6 +9,7 @@
 #include <machine/frame.h>
 #include <machine/pte.h>
 #include "rv.h"
+#include "ptrace_mach.h"
 
 struct cpu_info cpus[MAXCPU];
 int ncpus = 1;
@@ -78,6 +79,8 @@ int context_exec_stack(struct proc *p, int argc, uintptr_t argv, uintptr_t envp,
   return copyout(p->p_p->pgdir, *sp, head, sizeof(head));
 }
 void context_exec(struct proc *p, uintptr_t entry, uintptr_t sp) {
+  rv_db_remove();
+  p->md.db_access = p->md.db_hit = 0;
   p->tf->pc = entry;
   p->tf->x[2] = sp;
   p->tf->status = 32 | 0x2000;
@@ -90,9 +93,11 @@ void context_activate(struct proc *p) {
 }
 void context_restore(struct cpu_info *c, struct proc *p) {
   (void)c;
+  rv_db_restore(p);
   fpurestore(&p->md.fpu);
 }
 void context_deactivate(struct proc *p) {
+  rv_db_remove();
   fpusave(&p->md.fpu);
   hat_switch(kernel_pgdir);
 }
@@ -121,11 +126,19 @@ void rv_dispatch(struct trapframe *tf, ulong cause, uintptr_t addr) {
   if (!user)
     panic("supervisor trap %lx pc=%lx address=%lx", cause, tf->pc, addr);
   struct proc *p = curproc;
+  // Consume the hart-local trigger before allowing a scheduler migration.
+  int db_hit = cause == 3 && tf->pc != p->md.step_pc && rv_db_hit(p, addr);
   cpu_intr_enable();
   if (cause == 8) {
     tf->pc += 4;
     p->md.call_arg = tf->x[10];
+    int step = p->md.step_syscall;
+    p->md.step_syscall = 0;
     trap_syscall(tf);
+    if (step && p->p_p->traced) {
+      sig_post(p, FNU_SIG_BREAK, 0);
+      sig_deliver(tf);
+    }
     return;
   }
   int error = FNU_ERR_FAULT;
@@ -141,6 +154,22 @@ void rv_dispatch(struct trapframe *tf, ulong cause, uintptr_t addr) {
         trap_return(tf, 1, 0);
         return;
       }
+    }
+  }
+  if (db_hit) {
+    if (p->p_p->traced)
+      sig_post(p, FNU_SIG_BREAK, 0);
+    trap_return(tf, 1, 0);
+    return;
+  }
+  if (p->md.step_pc) {
+    int hit = cause == 3 && p->md.step_pc == tf->pc;
+    ptrace_clear(p);
+    if (hit) {
+      if (p->p_p->traced)
+        sig_post(p, FNU_SIG_BREAK, 0);
+      trap_return(tf, 1, 0);
+      return;
     }
   }
   if (cause == 2)

@@ -148,7 +148,7 @@ static const struct blockdrv driver = {
     .strategy = strategy, .maxphys = maxphys, .flush = flush, .powerdown = powerdown,
 };
 
-int virtio_blk_init(void) {
+static int setup(int resume) {
   for (uint i = 0; i < board.slots; i++) {
     regs = (volatile uint32_t *)(VIRTIO_VA + i * PGSIZE);
     if (rd(MAGIC) != 0x74726976 || rd(DEVICE) != 2)
@@ -179,7 +179,8 @@ int virtio_blk_init(void) {
     if (rd(READY) || rd(QUEUE_MAX) < QLEN)
       goto fail;
     wr(QUEUE_SIZE, QLEN);
-    plic_enable(board.virtio[i].irq, interrupt);
+    if (!resume)
+      plic_enable(board.virtio[i].irq, interrupt);
     queue_addr(DESC, V2P(desc));
     queue_addr(AVAIL, V2P(&avail));
     queue_addr(USED, V2P(&used));
@@ -190,8 +191,9 @@ int virtio_blk_init(void) {
       sectors = rd(CAPACITY);
       sectors |= (uint64_t)rd(CAPACITY + 4) << 32;
     } while (gen != rd(GENERATION));
-    initsleeplock(&lock, "vd0");
-    if (!sectors || !blockdev_register(&driver))
+    if (!resume)
+      initsleeplock(&lock, "vd0");
+    if (!sectors || (!resume && !blockdev_register(&driver)))
       goto fail;
     wr(STATUS, 15); // DRIVER_OK
     printf("vd0: VirtIO MMIO, %lu sectors, IRQ %u\n", sectors, board.virtio[i].irq);
@@ -201,4 +203,14 @@ fail:
     return -1;
   }
   return -1;
+}
+
+int virtio_blk_init(void) { return setup(0); }
+
+void rv_disk_resume(void) {
+  // The reader used a different queue generation. The old queue was drained
+  // before the snapshot and can be recreated with both indices at zero.
+  avail.index = used.index = 0;
+  if (setup(1))
+    panic("hibernate: cannot restart disk");
 }

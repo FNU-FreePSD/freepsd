@@ -5,6 +5,12 @@ struct fnu_regs {
   uint64_t x[32], pc;
 };
 
+#define FNU_PT_SOFTSTEP 1
+// One-shot user trigger: dr[0] address, dr[1] access mask, dr[2] hit mask.
+#define FNU_DB_LOAD 1
+#define FNU_DB_STORE 2
+#define FNU_DB_EXEC 4
+#define FNU_PT_PC_ALIGN 2
 #define FNU_PT_STEP (FNU_PT_FIRSTMACH + 0)
 #define FNU_PT_GETREGS (FNU_PT_FIRSTMACH + 1)
 #define FNU_PT_SETREGS (FNU_PT_FIRSTMACH + 2)

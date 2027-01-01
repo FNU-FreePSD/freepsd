@@ -510,6 +510,15 @@ int vm_fault_pgdir(pte_t *pgdir, uintptr_t va, int write) {
   return p != 0 ? vm_fault(p, va, write) : FNU_ERR_FAULT;
 }
 
+// Temporary debugger breakpoints must never modify shared mappings.
+int vm_private_text(struct proc *p, uintptr_t va) {
+  vm_lock(p->p_p);
+  struct vm_entry *e = entry_find(p, va);
+  int ok = e && !e->shared && (e->prot & (FNU_MEM_EXEC | FNU_MEM_WRITE)) == FNU_MEM_EXEC;
+  vm_unlock(p->p_p);
+  return ok;
+}
+
 int vm_write_force(struct proc *p, uintptr_t va, const void *src, size_t len) {
   struct process *pr = p->p_p;
   const char *from = src;

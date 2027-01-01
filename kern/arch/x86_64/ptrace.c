@@ -34,11 +34,12 @@ static int regs_to(struct trapframe *tf, const struct fnu_regs *in) {
 
 void ptrace_set_pc(struct proc *t, uintptr_t addr) { t->tf->rip = addr; }
 
-void ptrace_step(struct proc *t, int enable) {
+int ptrace_step(struct proc *t, int enable) {
   if (enable)
     t->tf->rflags |= FL_TF;
   else
     t->tf->rflags &= ~FL_TF;
+  return 0;
 }
 
 void ptrace_clear(struct proc *t) {

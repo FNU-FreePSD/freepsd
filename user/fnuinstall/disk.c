@@ -37,6 +37,7 @@ struct layout {
     uint8 sector[SECTOR];
   };
   struct entry entries[128];
+  uint swap_index;
   char root[37], swap[37];
 };
 
@@ -94,7 +95,12 @@ static int read_layout(int fd, uint64 sectors, struct layout *l) {
   if (crc32(h, h->size) != crc || crc32(l->entries, sizeof(l->entries)) != h->table_crc)
     return -1;
   uint64 end = h->first;
+#ifdef FNU_INSTALL_FILE
+  const char *names[] = {"fnu-boot", "fnu-root", "fnu-swap"};
+#else
   const char *names[] = {"EFI System", "fnu-boot", "fnu-root", "fnu-swap"};
+#endif
+  const uint root = sizeof(names) / sizeof(*names) - 2;
   for (uint i = 0; i < h->count; i++) {
     struct entry *e = &l->entries[i];
     if (i >= sizeof(names) / sizeof(*names)) {
@@ -105,8 +111,9 @@ static int read_layout(int fd, uint64 sectors, struct layout *l) {
     if (!named(e, names[i]) || e->first < end || e->last < e->first || e->last > h->last)
       return -1;
     end = e->last + 1;
-    uuid(e->guid, i == 2 ? l->root : i == 3 ? l->swap : NULL);
+    uuid(e->guid, i == root ? l->root : i == root + 1 ? l->swap : NULL);
   }
+  l->swap_index = root + 1;
   uuid(h->guid, NULL);
   h->table_crc = crc32(l->entries, sizeof(l->entries));
   return 0;
@@ -139,6 +146,17 @@ int disks(struct disk *source, struct disk **targets) {
   source->path[0] = 0;
   if (!dir)
     return -1;
+#ifdef FNU_INSTALL_FILE
+  struct stat image;
+  if (stat(FNU_INSTALL_FILE, &image) || !S_ISREG(image.st_mode) ||
+      image.st_size <= 0 || image.st_size % SECTOR) {
+    closedir(dir);
+    return -1;
+  }
+  memset(source, 0, sizeof(*source));
+  strlcpy(source->path, FNU_INSTALL_FILE, sizeof(source->path));
+  source->status.info.sectors = image.st_size / SECTOR;
+#endif
   while ((entry = readdir(dir))) {
     struct disk d = {0};
     struct stat st;
@@ -184,12 +202,11 @@ static uint32 word(const uint8 *p) {
 // Change the volume identifiers in the primary and backup superblocks
 // before the kernel discovers the cloned partitions.
 static int volume_ids(int fd, const struct layout *l) {
-  uint8 sector[SECTOR], sb[UFS2_SUPERBLOCK_SIZE], id[8];
+  uint8 sb[UFS2_SUPERBLOCK_SIZE], id[8];
+#ifndef FNU_INSTALL_FILE
+  uint8 sector[SECTOR];
   struct fat32_bpb *fat = (struct fat32_bpb *)sector;
   uint64 esp = l->entries[0].first * SECTOR;
-  uint64 root = l->entries[2].first * SECTOR;
-  uint64 size = (l->entries[2].last - l->entries[2].first + 1) * SECTOR;
-
   if (pread(fd, sector, SECTOR, esp) != SECTOR || fat->bytes_per_sector != SECTOR ||
       fat->backup_boot_sector == 0 || fat->backup_boot_sector >= fat->reserved_sectors ||
       fat->reserved_sectors > l->entries[0].last - l->entries[0].first + 1)
@@ -198,6 +215,11 @@ static int volume_ids(int fd, const struct layout *l) {
   if (pwrite(fd, sector, SECTOR, esp) != SECTOR ||
       pwrite(fd, sector, SECTOR, esp + fat->backup_boot_sector * SECTOR) != SECTOR)
     return -1;
+#endif
+  const uint index = l->swap_index - 1;
+  uint64 root = l->entries[index].first * SECTOR;
+  uint64 size = (l->entries[index].last - l->entries[index].first + 1) * SECTOR;
+
   if (size < UFS2_SUPERBLOCK_OFFSET + sizeof(sb) ||
       pread(fd, sb, sizeof(sb), root + UFS2_SUPERBLOCK_OFFSET) != sizeof(sb) ||
       word(sb + UFS2_SB_magic) != UFS2_MAGIC)
@@ -225,7 +247,7 @@ static int volume_ids(int fd, const struct layout *l) {
 static int copy_image(int in, int out, const struct layout *l) {
   uint8 *data = malloc(CHUNK), *verify = malloc(CHUNK);
   uint64 start = l->entries[0].first * SECTOR;
-  uint64 end = (l->entries[3].last + 1) * SECTOR;
+  uint64 end = (l->entries[l->swap_index].last + 1) * SECTOR;
   int result = -1;
   if (!data || !verify)
     goto done;
@@ -301,7 +323,11 @@ static int configure(const struct layout *l, const struct settings *cfg) {
            cfg->interface[0] ? "staticip" : "");
   if (save(ROOT "/etc/rc.conf", text, 0644))
     return -1;
+#ifdef FNU_INSTALL_FILE
+  return 0;
+#else
   return unlink(ROOT "/boot/loader.conf");
+#endif
 }
 
 int deploy(const struct disk *source, const struct disk *target, const struct settings *cfg) {
@@ -310,9 +336,11 @@ int deploy(const struct disk *source, const struct disk *target, const struct se
   struct fnu_mount_req mount = {.on = ROOT, .type = "ufs2"};
   int in = -1, out = -1, result = -1;
   if (!l || (in = open(source->path, O_RDONLY)) < 0 ||
+#ifndef FNU_INSTALL_FILE
       ioctl(in, FNU_DISKSTATUS, &status) || !(status.flags & FNU_DISK_INSTALL) ||
       memcmp(&status, &source->status, sizeof(status)) ||
-      read_layout(in, status.info.sectors, l))
+#endif
+      read_layout(in, source->status.info.sectors, l))
     goto done;
   if ((out = open(target->path, O_RDWR)) < 0 || ioctl(out, FNU_DISKSTATUS, &status) ||
       status.flags || memcmp(&status, &target->status, sizeof(status)) ||

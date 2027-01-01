@@ -38,6 +38,7 @@ struct vm_entry {
 void uvminit(void);
 int vm_fault(struct proc *p, uintptr_t va, int write);
 int vm_fault_pgdir(pte_t *pgdir, uintptr_t va, int write);
+int vm_private_text(struct proc *p, uintptr_t va);
 int vm_write_force(struct proc *p, uintptr_t va, const void *src, size_t len);
 int vm_mmap(struct proc *p, uintptr_t addr, size_t len, int prot, int flags,
             struct inode *ip, uint64_t offset, uintptr_t *out);

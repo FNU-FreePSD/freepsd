@@ -8,6 +8,7 @@
 #include "uvm.h"
 #include "mutex.h"
 #include "ptrace_mach.h"
+#include <machine/frame.h>
 #include "inc/abi.h"
 #include "inc/signal.h"
 
@@ -34,6 +35,7 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
   struct fnu_ptrace_io io;
   char iobuf[512];
   uint64_t word;
+  uintptr_t old_pc;
   int error = 0;
   uint n;
 
@@ -152,10 +154,17 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
   case FNU_PT_SYSCALL:
   case FNU_PT_STEP:
   case FNU_PT_CONTINUE:
+#ifdef FNU_PT_PC_ALIGN
+    if (addr != FNU_PT_CONTINUE_HERE && addr % FNU_PT_PC_ALIGN) {
+      error = FNU_ERR_INVALID;
+      break;
+    }
+#endif
     if (data != 0 && !sig_valid((int)data)) {
       error = FNU_ERR_INVALID;
       break;
     }
+    old_pc = frame_pc(t->tf);
     if (addr != FNU_PT_CONTINUE_HERE) {
       if (uva_range_ok(t->p_p->pgdir, addr, 1) < 0) {
         error = FNU_ERR_FAULT;
@@ -163,7 +172,10 @@ int kern_ptrace(int request, pid_t pid, uintptr_t addr, int64_t data,
       }
       ptrace_set_pc(t, addr);
     }
-    ptrace_step(t, request == FNU_PT_STEP);
+    if ((error = ptrace_step(t, request == FNU_PT_STEP)) != 0) {
+      ptrace_set_pc(t, old_pc);
+      break;
+    }
     t->p_p->pt_syscall = request == FNU_PT_SYSCALL;
     if (t->p_p->pt_report != FNU_PTRACE_SCE)
       t->p_p->pt_emu = 0;

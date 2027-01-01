@@ -30,7 +30,7 @@ struct hib_sig {
   uint32_t kern_crc;
   uint32_t efi_crc;
   uint32_t text_changed; // pieces changed since that kernel booted
-  uint32_t pad;
+  uint32_t platform_id;
   uint64_t text_first;
   int64_t asleep_wall; // a traced sleep: the time as the clock took step 0
   struct hib_range ranges[HIB_RANGES];

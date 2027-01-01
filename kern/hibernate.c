@@ -57,7 +57,7 @@ static const char sig_magic[8] = {'F', 'N', 'U', 'H', 'I', 'B', 'E', 'R'};
 extern char data[];
 void hib_switch(uint64_t root, uint64_t stack, void (*fn)(void *), void *arg)
     __attribute__((noreturn));
-void hib_resume_jump(void) __attribute__((noreturn));
+void hib_resume_jump(uint64_t cookie) __attribute__((noreturn));
 
 static struct {
   uint dev;
@@ -75,7 +75,7 @@ static struct {
   int held;         // and kept from the pager
 } hib;
 
-static uint64_t ram_end(void) {
+static uint64_t hib_ram_end(void) {
   const struct fnu_bootinfo *bi = bootinfo();
   uint64_t end = 0;
   uint i;
@@ -94,6 +94,10 @@ static int describe(struct hib_sig *s) {
   memset(s, 0, sizeof(*s));
   memmove(s->magic, sig_magic, sizeof(s->magic));
   s->version = SIG_VERSION;
+#ifdef HIB_PLATFORM_ID
+  if (!(s->platform_id = HIB_PLATFORM_ID()))
+    return -1;
+#endif
   for (i = 0; i < bi->memranges; i++) {
     uint64_t lo = PGROUNDUP(bi->mem[i].base);
     uint64_t hi = PGROUNDDOWN(bi->mem[i].base + bi->mem[i].length);
@@ -155,7 +159,7 @@ int hibernate_prepare(void) {
     printf("hibernate: fnu-swap is too small\n");
     return -1;
   }
-  hib.pages = ram_end() / PGSIZE;
+  hib.pages = hib_ram_end() / PGSIZE;
   if (hib.pages > BOUNCE * 8 ||
       hat_resume_pages(hib.pages) > PT_PAGES) {
     printf("hibernate: more memory than the piglet can map\n");
@@ -545,6 +549,7 @@ struct unpack {
   uint64_t piglet;
   uint64_t image;
   uint64_t nchunks;
+  uint64_t cookie;
 };
 
 static void stop(void) {
@@ -604,7 +609,7 @@ static void unpack(void *arg) {
     unpack_chunk(u->piglet, ch);
     img += ch->csize;
   }
-  hib_resume_jump();
+  hib_resume_jump(u->cookie);
 }
 
 // the highest run of npages set in map
@@ -673,6 +678,10 @@ static int unpack_order(const struct hib_chunk *c, uint64_t nchunks,
 }
 
 static int same_machine(const struct hib_sig *disk, const struct hib_sig *mine) {
+  if (disk->platform_id != mine->platform_id) {
+    printf("hibernate: platform configuration changed\n");
+    return 0;
+  }
   uint i;
 
   if (disk->nranges != mine->nranges) {
@@ -734,6 +743,9 @@ void hibernate_resume(uint dev) {
     printf("hibernate: the image's signature is damaged\n");
     return;
   }
+  if (!disk.nchunks || disk.chunktable_offset != tail ||
+      disk.image_offset > tail || disk.image_sectors > tail - disk.image_offset)
+    return;
   if (describe(&mine) < 0 || !same_machine(&disk, &mine))
     return;
 
@@ -741,12 +753,25 @@ void hibernate_resume(uint dev) {
   order = (uint32_t *)P2V(piglet + PG_FCHUNKS);
   if (read_to(dev, disk.chunktable_offset, piglet + PG_CHUNKS, HIB_CHUNKTABLE) < 0)
     return;
-  for (i = 0; i < disk.nchunks; i++) {
-    if (c[i].csize > BOUNCE || total + c[i].csize < total)
-      return;
-    total += c[i].csize;
+  // Check every destination against the current physical map before switching
+  // stacks. A damaged chunk table must never select MMIO or firmware pages.
+  i = 0;
+  for (uint r = 0; r < mine.nranges; r++) {
+    for (uint64_t pa = mine.ranges[r].base; pa < mine.ranges[r].end; i++) {
+      uint64_t end = (pa & ~(HIB_CHUNK - 1)) + HIB_CHUNK;
+      if (end > mine.ranges[r].end)
+        end = mine.ranges[r].end;
+      if (i >= disk.nchunks || c[i].base != pa || c[i].end != end ||
+          c[i].offset != total / SECT || !c[i].csize || c[i].csize % SECT ||
+          c[i].csize > BOUNCE || (c[i].flags & ~CHUNK_EMPTY))
+        return;
+      total += c[i].csize;
+      pa = end;
+    }
   }
-  pages = ram_end() / PGSIZE;
+  if (i != disk.nchunks || total / SECT != disk.image_sectors)
+    return;
+  pages = hib_ram_end() / PGSIZE;
   pig_pages = PGROUNDUP(total + HIB_CHUNK) / PGSIZE;
   if (pages > BOUNCE * 8 ||
       hat_resume_pages(pages) > PT_PAGES ||
@@ -781,13 +806,25 @@ void hibernate_resume(uint dev) {
   // like acpi_sleep: devices sleep, cpus still run
   sched_peg_curproc(&cpus[0]);
   usbd_suspend();
-  driver_suspend_all();
+  if (driver_suspend_all()) {
+    usbd_resume(0);
+    sched_unpeg_curproc();
+    for (i = 0; i < pig_pages; i++)
+      page_free((char *)P2V(pig + i * PGSIZE));
+    printf("hibernate: a driver could not suspend before restore\n");
+    return;
+  }
   cpu_park_others();
   memmove(P2V(piglet + PG_SIG), &disk, sizeof(disk));
   u = (struct unpack *)P2V(piglet + PG_UNPACK);
   u->piglet = piglet;
   u->image = image_end - total;
   u->nchunks = disk.nchunks;
+#ifdef HIB_RESUME_COOKIE
+  u->cookie = HIB_RESUME_COOKIE();
+#else
+  u->cookie = 1;
+#endif
   spinlock_enter();
   platform_suspend_timer();
   hib_switch(hat_resume_setup(piglet + PG_PT, pages), piglet + PG_STACK + 8 * PGSIZE - 16, unpack,
