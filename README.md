@@ -1,209 +1,158 @@
-# OpenProninx
+# FNU/FreePSD
 
-FreePSD also has an experimental [RISC-V port for QEMU virt](doc/RISCV64.md).
-Run `bmake KERN_ARCH=riscv64 qemu` for a temporary RAM disk or
-`bmake KERN_ARCH=riscv64 qemu-disk` for persistent UFS2 storage.
-For guided installation use `qemu-install` with a new `RV_DISK`, then use
-`qemu-installed` with the same disk to boot its kernel through pflash.
-Use `qemu-gui` for the graphical console. Set `CPUS=4 RV_RAM=384M` to run four harts.
-The full system and installer instructions below apply to x86_64.
+FreePSD is the experimental branch of [OpenProninx](https://github.com/VyacheslavKTZR/openproninx).
+We use it to bring the system to new processors and to try changes that
+might never belong in the main tree. Once a port works here, the goal is
+to take the proven parts back upstream.
 
-```
-WARNING (Linux builds): do not use the `makefs` from Debian/Ubuntu (package makefs, 20190105).
-It writes the UFS2 superblock at 8 KiB instead of 64 KiB, so the build fails with
-mkimg: not UFS2, and even if forced through, the bootloader rejects the image.
-Build makefs from source (we used a FreeBSD/DragonFly-derived port: https://github.com/kusumi/makefs) and put it before `/usr/sbin` in `PATH`. Verify the result:
- od -A d -t x1 -j $((65536+1372)) -N 4 obj/fs.img   # expected: 19 01 54 19
-```
-**OpenProninx** is a free and independent operating system distributed under the **BSD 3-Clause License**.
+**Current build: `0.2.7-test` · FNU 1.3.** This tree includes OpenProninx
+0.2.7. FreePSD has no release schedule. Expect interfaces and disk layouts
+to change between builds.
 
-OpenProninx originated from **PRONINX**, an earlier operating system created by the same developer as part of Pronin Software Distribution. PRONINX was originally based on the **xv6** kernel, specifically its **x86_64 port**.
+| Target | Status | Where to start |
+| --- | --- | --- |
+| RISC-V 64-bit | Working experimental port on QEMU `virt` with OpenSBI | [RISC-V guide](doc/RISCV64.md) |
+| x86_64 | Reference platform, BIOS and UEFI | [x86_64 in QEMU](#x86_64-in-qemu) |
+| ARM64, PowerPC | Planned for exploration in 2027 | [Porting guide](doc/PORTING.md) |
 
-OpenProninx is no longer an educational operating system based on xv6. It has evolved into a standalone operating system with its own kernel subsystems, userspace, drivers, networking, storage, and graphics (framebuffer) support.
+## What runs on RISC-V?
 
----
+The port uses the same scheduler, UVM, VFS and FNU userspace as x86_64.
+You can install it on a virtual disk, boot the installed kernel from GPT,
+run X.Org and resume a shell after the VM has powered off.
 
-## FNU — FNU is Not Unix
+* **Hardware discovery** uses the Device Tree. OpenSBI starts secondary
+  harts. PCI bridges support INTx routing, with MSI and MSI-X on APLIC/IMSIC.
+* **Debugging** includes `ptrace`, software single stepping and hardware
+  execution, load and store triggers through firmware with SBI DBTR.
+* **Storage** uses VirtIO block, UFS2 and swap. Native hibernation saves
+  the kernel image to swap and restores device state on the next boot.
 
-**FNU (FNU is Not Unix)** is a collection of free, **GPL-free userspace software** developed specifically for OpenProninx.
+These configurations have been tested in QEMU. For firmware requirements,
+PCI limits and hardware trigger tests, see [FreePSD on RISC-V](doc/RISCV64.md).
 
-It includes system software such as:
+## Build prerequisites
 
-* `init`
-* **Proninx Shell**
-* other userspace utilities and components
+On a Linux host, install Git, Make, `bmake`, Clang, LLD, LLVM binutils,
+Python 3, curl, tar, xz and patch. Install the QEMU system emulator for
+your target and `qemu-img`. RISC-V also needs OpenSBI and `sfdisk`.
+The installation and hibernation tests use Python's `pexpect`.
 
-FNU provides the software required by OpenProninx rather than attempting to reproduce an existing Unix userspace.
+The X.Org build needs `bdftopcf`, `xkbcomp`, XKB data and the X11 protocol,
+Xtrans and Xlib headers. On Debian these come from `xfonts-utils`,
+`x11-xkb-utils`, `xkb-data`, `x11proto-dev`, `xtrans-dev` and `libx11-dev`.
+The first build downloads the archives in [ports/xorg/sources](ports/xorg/sources)
+and checks their SHA-256 hashes.
 
----
-
-## What FNU Is Not
-
-### FNU is not an operating system
-
-The operating system is **OpenProninx**.
-
-FNU is the userspace software developed for it.
-
-### FNU is not a GNU replacement
-
-FNU is not intended to reimplement:
-
-* `bash`
-* `coreutils`
-* `glibc`
-* or the GNU userspace as a whole
-
-The goal is to provide the software specifically required by OpenProninx.
-
-### FNU is not a compatibility layer
-
-FNU software is written for **OpenProninx**. It is not intended to run on Linux or other operating systems.
-
----
-
-## Licensing
-
-All FNU components are distributed under the **BSD 3-Clause License**, the same license used by OpenProninx.
-
-No FNU component will depend on code distributed under the **GPL** or **LGPL**.
-
-This licensing policy is intentional and applies to the project as a whole.
-
----
-
-## Documentation
-
-* [`doc/ABI.md`](doc/ABI.md): System call ABI reference — stable core ABI (frozen numbers and signatures) and experimental subsystems.
-* [`doc/DRIVERS.md`](doc/DRIVERS.md): Driver framework architecture, lifecycle, and driver development guide.
-* [`doc/SMP.md`](doc/SMP.md): 64-bit Symmetrical Multiprocessing boot sequence and topology.
-* [`doc/CPP.md`](doc/CPP.md) describes the C preprocessor and token API.
-* [`doc/NETWORK.md`](doc/NETWORK.md): Network stack integration, supported NICs, and socket capabilities.
-* [`doc/STORAGE.md`](doc/STORAGE.md): Filesystem layouts, UFS2 volume management, and IDE drivers.
-* [`doc/VIDEO.md`](doc/VIDEO.md): VBE framebuffer configuration and graphics subsystem.
-* [`doc/UFS2_WRITE.md`](doc/UFS2_WRITE.md): UFS2 write support.
-* [`doc/THIRD_PARTY_NOTICES.md`](doc/THIRD_PARTY_NOTICES.md): Third-party software and license notices.
-* [`doc/ACPI.md`](doc/ACPI.md): ACPI, sleep, hibernation and the TPM.
-* [`doc/INIT.md`](doc/INIT.md): init, the service supervisor and boot steps.
-* [`doc/SMIT.md`](doc/SMIT.md): `fnusmit`, the menu over the system's tools, and its menu file format.
-* [`SECURITY.md`](SECURITY.md): what the development image does and does not protect.
-
----
-
-## Quick Start
-
-### Build an image
+Clone the tree and build the bundled filesystem tool once.
 
 ```sh
-bmake
+git clone https://github.com/FNU-FreePSD/freepsd.git
+cd freepsd
+make -C makefs USE_HAMMER2=0
 ```
 
-### Install on a disk
+Use a separate `OBJDIR` for each architecture or image layout. The defaults
+are `obj/riscv64` and `obj` for x86_64. If you override `OBJDIR`, pass the
+same value to every command for that build.
 
-The default `bmake` builds both `obj/PRONINX.img` for direct boot and
-`obj/INSTALL.img` for installation. Boot `obj/INSTALL.img` from
-USB or as the first QEMU disk. It starts the installer from a RAM disk
-and needs a separate target disk at least as large as the image.
+## RISC-V in QEMU
 
-The compact images reserve 112 MiB for the writable root, 80 MiB for
-the fallback RAM disk and 32 MiB for swap. For more packages or hibernation,
-increase the corresponding sizes at build time. Hibernation needs more
-swap than the memory in use. For example, to recreate the larger layout in a fresh build directory, run
+```sh
+bmake -j8 KERN_ARCH=riscv64 all
+bmake KERN_ARCH=riscv64 qemu
+```
+
+Log in on the serial console as `root` with password `root`. The live
+filesystem is in RAM. Run `poweroff` to exit. To keep changes without
+running the installer, use `bmake KERN_ARCH=riscv64 qemu-disk`. It seeds a
+disk on first use and loads the kernel from the host.
+
+### Install and boot from disk
+
+Choose a new filename. The installer asks for a hostname and a root
+password. **Confirming installation erases the selected guest disk.**
+Power off after installation, then run the second command.
+
+```sh
+bmake KERN_ARCH=riscv64 RV_DISK=installed.img qemu-install
+bmake KERN_ARCH=riscv64 RV_DISK=installed.img RV_RAM=384M qemu-installed
+```
+
+OpenSBI starts the FreePSD pflash loader, which reads the kernel from
+`fnu-boot`. QEMU needs no `-kernel` argument. Rebuilding the host kernel
+leaves this disk unchanged. Older two-partition images use `qemu-disk`.
+
+To test native hibernation, run `hibernate` as root. After shutdown, repeat
+the same `qemu-installed` command with the same disk and machine settings.
+Keep the disk private and untouched between boots.
+
+## x86_64 in QEMU
+
+```sh
+bmake -j8
+bmake qemu-live
+```
+
+The build retains the upstream image names. `obj/PRONINX.img` is the
+evaluation image and `obj/INSTALL.img` starts the installer. Use
+`bmake qemu-uefi` to try UEFI boot.
+
+On x86_64, **`bmake qemu` starts the installer**. It creates a 1 GiB
+target at `obj/qemu-disk.img` on first use and reuses it on later runs.
+Check the target before confirming. Easy install uses DHCP when available.
+Custom install accepts a static IPv4 configuration. After shutdown, use
+`bmake qemu-disk` to boot the installed system.
+
+The default x86_64 layout reserves 112 MiB for root, 80 MiB for the
+fallback RAM disk and 32 MiB for swap. For a larger image, try
 `bmake OBJDIR=obj-large ROOT_MB=256 RAMDISK_MB=96 SWAP_MB=256`.
 
-The welcome screen offers **Start installation**, **Exit to shell** and
-**Reboot**. Start installation opens the guided whole-disk installer.
-Use the arrow keys, Enter, Tab and Escape. Choose a disk, set a hostname
-and enter a root password. The default **Easy install** skips the network
-questions and uses automatic DHCP when available. It works offline.
-Choose **Custom install** to select a network interface and configure
-IPv4. Static configuration requires an address, subnet mask, router and
-DNS server.
+## Accounts and graphics
 
-**Confirming installation overwrites the selected disk.** The installer
-copies and verifies the image, assigns new disk and filesystem IDs, and
-configures the installed system. The root and swap sizes come from the
-build. Extra space stays unallocated. Remove the installation medium
-before booting the target. The installed system uses your root password,
-skips the evaluation administrator account and leaves SSH disabled.
+Use evaluation images only in an isolated environment. They have known
+credentials (`root` / `root` and, after first boot, `admin` / `admin`).
+Guided installation uses your chosen root password, skips the evaluation
+administrator and leaves SSH disabled. Read [SECURITY.md](SECURITY.md)
+before connecting a guest to a network.
 
-### Run with QEMU
+For graphics on RISC-V, run `bmake KERN_ARCH=riscv64 RV_RAM=384M qemu-gui`.
+From the guest's graphical console, run `startx xcheck` to test the display
+or `startx` to launch TinyWM and `fnuterm`. Alt+Enter opens another terminal.
+Closing the first terminal ends the session. X.Org uses software rendering
+and local sockets. Only use trusted clients in this root session.
 
-To build and launch the installer in QEMU:
+## Run the checks
 
 ```sh
-bmake qemu
+bmake KERN_ARCH=riscv64 smoke smoke-pci
+bmake KERN_ARCH=riscv64 smoke-install smoke-hibernate
+RV_STRESS_SWAP=1 bmake KERN_ARCH=riscv64 smoke-disk
+bmake smoke
 ```
 
-The first run creates a 1 GiB virtual disk at `obj/qemu-disk.img`.
-Later runs reuse it. **Start installation** lets you select the installation
-mode and confirm erasing that disk. After installation, close QEMU and run
-`bmake qemu-disk` to boot the installed system without the installation
-medium. Use `bmake qemu-live` to run the evaluation image directly.
+The RISC-V tests cover the Device Tree, live boot, disk persistence,
+debugging, networking, installation and resume. The last command tests
+x86_64. See the [extended RISC-V checks](doc/RISCV64.md#checks) for
+PCI bridges, MSI/MSI-X and firmware triggers.
 
-### Requirements
+## Working on FreePSD
 
-* `bmake`
-* `clang`, `lld` and the LLVM binutils
-* `makefs` from FreeBSD or NetBSD (it builds on Linux)
-* QEMU and `qemu-img` (for `bmake qemu`)
+Start with the [porting guide](doc/PORTING.md). Keep machine-specific code
+in the architecture directories and share the kernel and userspace wherever
+possible. When reporting a regression, include the build revision, target,
+QEMU command, firmware version and serial output.
 
-### Accounts
+| Area | Guides |
+| --- | --- |
+| Kernel | [ABI](doc/ABI.md), [SMP](doc/SMP.md), [drivers](doc/DRIVERS.md), [ACPI](doc/ACPI.md) |
+| Devices and filesystems | [Networking](doc/NETWORK.md), [video](doc/VIDEO.md), [storage](doc/STORAGE.md), [UFS2 writes](doc/UFS2_WRITE.md) |
+| FNU userspace | [Init](doc/INIT.md), [packages](doc/FNUPKG.md), [system management](doc/SMIT.md), [C preprocessor](doc/CPP.md) |
 
-The evaluation image `obj/PRONINX.img` has `root` with the password `root`. The first boot adds `admin`
-with the password `admin`, in `wheel`, so `doas` works. Change both with
-`passwd` on any machine that is not a throwaway.
-
-### Writing a USB stick
-
-```sh
-dd if=obj/PRONINX.img of=/dev/sdX bs=4M conv=fsync
-```
-
-The same image boots from a BIOS and from UEFI.
-
----
-
-## Local X.Org session (experimental)
-
-X.Org ships with the installer, the installed system and the live image.
-Use `bmake qemu` to install or `bmake qemu-live` to try the live system.
-In addition to the base build tools, install Python 3,
-curl, tar, xz, patch, bdftopcf, xkbcomp, XKB data and X11 protocol, Xtrans,
-Xlib headers (Debian packages `xfonts-utils x11-xkb-utils xkb-data
-x11proto-dev xtrans-dev libx11-dev`).
-The first build downloads the archives listed in `ports/xorg/sources` and
-checks their SHA-256 hashes. The cache is in `$XDG_CACHE_HOME/openproninx/xorg` (default `~/.cache/openproninx/xorg`).
-
-Log in on the graphical console as `root` (use your installation password
-or `root` on the live image) and run
-`startx`. This launches TinyWM and `fnuterm`, an X11 terminal using the
-console's BSD teken emulator and a pseudoterminal running `/usr/bin/sh`.
-Use the mouse wheel to scroll terminal history.
-Click **+** or press Alt+Enter to open another terminal. Click a window to
-focus it, drag its title bar to move it, or hold Alt and drag with the right
-mouse button to resize it. Alt+F1 raises the window under the pointer.
-Click **x** or type `exit` to close a terminal. Closing the first terminal
-ends the session.
-
-Use `startx /path/to/client` to run a different foreground X11 client.
-Use `startx xcheck` for the color test.
-
-The port builds X.Org Server 21.1.16 with an adapted hw/vfb backend that
-displays directly on one 32-bit console. It uses software rendering, a US
-keyboard map and local Unix sockets. The build reads the pointer size and
-byte order from the target compiler, so the port does not depend on the
-architecture. There is no desktop environment, GLX or accelerated GPU
-driver. Use this root session only in an isolated test environment with
-trusted clients.
-
-## System guides
-
-* [Networking and Android USB tethering](doc/NETWORK.md)
-* [Package management and rollback](doc/FNUPKG.md)
+FNU stands for *FNU is Not Unix*. It provides the libraries, tools and
+programs that run on the kernel.
 
 ## License
 
-OpenProninx and FNU are distributed under the **BSD 3-Clause License**.
-
-Copyright © 2026 OpenProninx Contributions
+FreePSD uses the [BSD 3-Clause License](LICENSE). See the
+[third-party notices](doc/THIRD_PARTY_NOTICES.md) for bundled components.
